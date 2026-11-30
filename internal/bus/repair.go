@@ -761,7 +761,7 @@ func (s *Service) receiveUntilFound(ctx context.Context, rcv DeadLetterReceiver,
 		if !ok {
 			return fmt.Sprintf("not found before the first lock got within %s of expiring", LockMargin), nil
 		}
-		got, err := receiveWithin(ctx, rcv, wait, min(ScanBatch, limit-len(st.all)))
+		got, err := receiveWithin(ctx, rcv, wait, min(s.scanBatchSize(), limit-len(st.all)))
 		if err != nil {
 			res.logf(true, "receive (peek-lock) %s → error: %s", res.Source, errMsg(err))
 			return "", err

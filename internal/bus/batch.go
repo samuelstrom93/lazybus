@@ -99,12 +99,12 @@ func (req BatchRequest) op() string {
 }
 
 // check refuses a batch that is empty, too big or names a message twice.
-func (req BatchRequest) check() error {
+func (req BatchRequest) check(limit int) error {
 	switch n := len(req.Items); {
 	case n == 0:
 		return refused(req.op(), "no messages selected")
-	case n > MaxBatch:
-		return refused(req.op(), "at most %d messages per resubmit", MaxBatch)
+	case n > limit:
+		return refused(req.op(), "at most %d messages per resubmit", limit)
 	}
 	seen := map[int64]bool{}
 	for _, it := range req.Items {
@@ -148,7 +148,7 @@ func (s *Service) PlanBatchGuard(ctx context.Context, ns Namespace, entity Entit
 // PlanBatch implements BatchRepairer: the target guards once, then a
 // pre-check of each item, without taking a lock.
 func (s *Service) PlanBatch(ctx context.Context, req BatchRequest) (BatchPlan, error) {
-	if err := req.check(); err != nil {
+	if err := req.check(s.batchLimit()); err != nil {
 		return BatchPlan{}, err
 	}
 	maxIndex := 0
@@ -201,7 +201,7 @@ func (s *Service) precheckItems(ctx context.Context, req BatchRequest, items []B
 // was sent.
 func (s *Service) RepairBatch(ctx context.Context, req BatchRequest) (res BatchResult, err error) {
 	res.Items = make([]BatchItemResult, len(req.Items))
-	if err := req.check(); err != nil {
+	if err := req.check(s.batchLimit()); err != nil {
 		return res, err
 	}
 	src := sourceLabel(req.Entity)

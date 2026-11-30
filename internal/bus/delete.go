@@ -98,16 +98,16 @@ func (req DeleteRequest) op() string {
 }
 
 // check refuses a delete on a non-DLQ subqueue, or a batch that is empty,
-// over MaxDeleteBatch, or lists a sequence number twice.
-func (req DeleteRequest) check() error {
+// over limit, or lists a sequence number twice.
+func (req DeleteRequest) check(limit int) error {
 	if req.SubQueue != DeadLetter {
 		return refused(req.op(), "delete only from a dead-letter queue")
 	}
 	if len(req.Items) == 0 {
 		return refused(req.op(), "no messages selected")
 	}
-	if len(req.Items) > MaxDeleteBatch {
-		return refused(req.op(), "at most %d messages per delete", MaxDeleteBatch)
+	if len(req.Items) > limit {
+		return refused(req.op(), "at most %d messages per delete", limit)
 	}
 	seen := make(map[int64]bool, len(req.Items))
 	for _, it := range req.Items {
@@ -154,7 +154,7 @@ func (s *Service) PlanDeleteGuard(_ context.Context, _ Namespace, entity Entity,
 // each item via peek without taking a lock. Unsupported messages are allowed
 // because deletion sends no copy.
 func (s *Service) PlanDelete(ctx context.Context, req DeleteRequest) (DeletePlan, error) {
-	if err := req.check(); err != nil {
+	if err := req.check(s.deleteBatchLimit()); err != nil {
 		return DeletePlan{}, err
 	}
 	p := deletePlanBase(req.Entity, req.maxIndex())
@@ -271,7 +271,7 @@ func (s *Service) DeleteBatch(ctx context.Context, req DeleteRequest) (res Delet
 	for i, it := range req.Items {
 		res.Items[i].SequenceNumber = it.SequenceNumber
 	}
-	if err := req.check(); err != nil {
+	if err := req.check(s.deleteBatchLimit()); err != nil {
 		return res, err
 	}
 	sink := &RepairResult{Source: src}
