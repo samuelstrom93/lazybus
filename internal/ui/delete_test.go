@@ -81,8 +81,10 @@ func TestDeleteSingleFromMessagesAndMain(t *testing.T) {
 					t.Errorf("confirm popup missing %q:\n%s", want, screenText(m))
 				}
 			}
-			if strings.Contains(popup, "MessageId") {
-				t.Errorf("delete confirm should not show MessageId toggle:\n%s", screenText(m))
+			for _, forbid := range []string{"MessageId", "Skipped", "()", "unsupported", "SendUncertain", "CleanupPending", "Pending Edits"} {
+				if strings.Contains(popup, forbid) {
+					t.Errorf("normal delete confirm should not show %q:\n%s", forbid, screenText(m))
+				}
 			}
 
 			// enter and m do nothing in delete confirm (spec §2).
@@ -129,11 +131,18 @@ func TestDeleteSingleFromMessagesAndMain(t *testing.T) {
 			if len(recs) != 1 || recs[0].Message.SequenceNumber != target.SequenceNumber || recs[0].Message.MessageID != target.MessageID || recs[0].SubQueue != "DLQ" {
 				t.Fatalf("unexpected backup records: %+v", recs)
 			}
-			if m.status.level != statusOK || !strings.Contains(m.status.text, "Delete 1 of orders/$DLQ: 1 Deleted") || !strings.Contains(m.status.text, files[0]) {
+			if m.status.level != statusOK || !strings.Contains(m.status.text, "Delete 1 of orders/$DLQ: 1 Deleted") || !strings.Contains(m.status.text, files[0]) || strings.Contains(m.status.text, "not attempted") {
 				t.Fatalf("status = %q (level %v)", m.status.text, m.status.level)
 			}
-			if !hasLog(m, "backup 1 message → "+files[0]) || !hasLog(m, fmt.Sprintf("delete orders/$DLQ seq %d  Deleted", target.SequenceNumber)) {
-				t.Fatalf("log missing backup/delete entries: %+v", m.log)
+			wantDelLog := fmt.Sprintf("delete orders/$DLQ seq %d  Deleted", target.SequenceNumber)
+			hasExactDelLog := false
+			for _, e := range m.log {
+				if e.text == wantDelLog {
+					hasExactDelLog = true
+				}
+			}
+			if !hasLog(m, "backup 1 message → "+files[0]) || !hasExactDelLog {
+				t.Fatalf("log missing exact backup/delete entries (want %q): %+v", wantDelLog, m.log)
 			}
 		})
 	}
@@ -174,7 +183,12 @@ func TestDeleteBulkPickedAndVRangeInListOrder(t *testing.T) {
 		a := selectedSeq(t, m)
 		m = keysIn(t, m, "space", "j", "j")
 		b := selectedSeq(t, m)
-		m = keysIn(t, m, "space", "0", "D", "y")
+		m = keysIn(t, m, "space", "0", "D")
+		if m.stack.Top() != CtxConfirm || len(m.confirm.del.Items) != 2 ||
+			m.confirm.del.Items[0].Index != 0 || m.confirm.del.Items[1].Index != 2 {
+			t.Fatalf("confirm items = %+v, want indices [0, 2]", m.confirm.del.Items)
+		}
+		m = keysIn(t, m, "y")
 		if len(m.messages.items) != 35 || len(m.pickedSeqs()) != 0 {
 			t.Fatalf("rows %d picks %v", len(m.messages.items), m.pickedSeqs())
 		}
@@ -218,14 +232,20 @@ func TestDeleteRefusals(t *testing.T) {
 		}
 	})
 
-	t.Run("over MaxDeleteBatch", func(t *testing.T) {
+	t.Run("exact and over MaxDeleteBatch", func(t *testing.T) {
 		be := fake.New()
 		m, _ := deleteTestOrders(t, be, nil)
 		m = keysIn(t, m, "v")
-		for range bus.MaxDeleteBatch {
+		for range bus.MaxDeleteBatch - 1 {
 			m = keysIn(t, m, "j")
 		}
-		m = keysIn(t, m, "D")
+		// Exact MaxDeleteBatch (25) is allowed and opens confirm.
+		atCap := keysIn(t, m, "D")
+		if atCap.stack.Top() != CtxConfirm || len(atCap.confirm.del.Items) != bus.MaxDeleteBatch {
+			t.Fatalf("exact cap: top %v items %d, want CtxConfirm with %d", atCap.stack.Top(), len(atCap.confirm.del.Items), bus.MaxDeleteBatch)
+		}
+		// One more (26) is refused.
+		m = keysIn(t, m, "j", "D")
 		want := fmt.Sprintf("%d picked: one delete removes at most %d", bus.MaxDeleteBatch+1, bus.MaxDeleteBatch)
 		if !m.stack.AtRoot() || m.status.level != statusWarn || m.status.text != want || len(be.Events()) != 0 {
 			t.Fatalf("over cap: top %v status %q level %v events %v", m.stack.Top(), m.status.text, m.status.level, be.Events())
@@ -512,18 +532,30 @@ func TestDeleteCompleteFailedAndLockLostKeepPickedAndNoPermanentMark(t *testing.
 			!strings.Contains(m.status.text, fmt.Sprintf("stopped at seq %d", seqs[1])) {
 			t.Fatalf("status = %q (level %v)", m.status.text, m.status.level)
 		}
-		if !hasLog(m, "CompleteFailed") || !hasLog(m, "not attempted") {
-			t.Fatalf("log missing CompleteFailed/skipped: %+v", m.log)
+		if !hasLog(m, "CompleteFailed: link detached") || !hasLog(m, "not attempted") {
+			t.Fatalf("log missing CompleteFailed detail/skipped: %+v", m.log)
+		}
+
+		// Zero deleted items (failure on first item) must NOT trigger an entity count refresh.
+		reads := 0
+		be.SetFault(fake.OpEntities, fake.Fault{Hook: func() { reads++ }})
+		be.SetFault(fake.OpComplete, fake.Fault{Err: errors.New("still detached"), Seq: seqs[1]})
+		m = keysIn(t, m, "D", "y")
+		if reads != 0 {
+			t.Fatalf("entity reads = %d when 0 items deleted, want 0", reads)
 		}
 
 		// Clear fault and press D, y immediately: retries only the remaining picked [seqs[1], seqs[2]].
 		be.SetFault(fake.OpComplete, fake.Fault{})
 		m = keysIn(t, m, "D", "y")
+		if reads != 1 {
+			t.Fatalf("entity reads = %d after successful delete, want 1", reads)
+		}
 		if len(m.messages.items) != 34 || len(m.pickedSeqs()) != 0 || dlqCount(m, "orders") != 34 {
 			t.Fatalf("after retry: rows %d picks %v dlq %d", len(m.messages.items), m.pickedSeqs(), dlqCount(m, "orders"))
 		}
-		if len(listJSONL(t, dir)) != 2 {
-			t.Fatalf("retry should write its own backup file without pruning the first: %v", listJSONL(t, dir))
+		if len(listJSONL(t, dir)) != 3 {
+			t.Fatalf("retries should write their own backup files without pruning earlier ones: %v", listJSONL(t, dir))
 		}
 	})
 
