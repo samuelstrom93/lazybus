@@ -67,6 +67,8 @@ func classify(err error) (bus.ErrorKind, string) { //nolint:gocyclo // flat mapp
 			kind = bus.ErrThrottled
 		case "com.microsoft:timeout":
 			kind = bus.ErrTimeout
+		case "com.microsoft:message-lock-lost":
+			kind = bus.ErrLockLost
 		}
 		msg := string(ae.Condition)
 		if d := brief(ae.Description); d != "" {
@@ -86,6 +88,8 @@ func classify(err error) (bus.ErrorKind, string) { //nolint:gocyclo // flat mapp
 			return bus.ErrTimeout, brief(err.Error())
 		case azservicebus.CodeConnectionLost, azservicebus.CodeClosed:
 			return bus.ErrConnection, brief(err.Error())
+		case azservicebus.CodeLockLost:
+			return bus.ErrLockLost, brief(err.Error())
 		}
 	}
 

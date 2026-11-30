@@ -205,7 +205,8 @@ const (
 	ErrCanceled               // the caller canceled (superseded load)
 	ErrConnection             // could not reach the namespace
 	ErrThrottled              // the namespace is busy
-	ErrRefused                // a DLQ Repair guard refused the request (§6.1)
+	ErrRefused                // a DLQ Repair or Delete guard refused the request (§6.1)
+	ErrLockLost               // message lock expired or was lost before settlement
 )
 
 func (k ErrorKind) String() string {
@@ -226,6 +227,8 @@ func (k ErrorKind) String() string {
 		return "throttled"
 	case ErrRefused:
 		return "refused"
+	case ErrLockLost:
+		return "lock lost"
 	}
 	return "error"
 }

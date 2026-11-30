@@ -177,6 +177,8 @@ func TestClassify(t *testing.T) {
 			bus.ErrNotFound, "amqp:not-found: The messaging entity 'x' could not be found"},
 		{&amqp.Error{Condition: amqp.ErrCondNotAllowed}, bus.ErrNotAllowed, "amqp:not-allowed"},
 		{&amqp.Error{Condition: "com.microsoft:server-busy", Description: "busy"}, bus.ErrThrottled, "com.microsoft:server-busy: busy"},
+		{&amqp.Error{Condition: "com.microsoft:message-lock-lost", Description: "The lock supplied is invalid."}, bus.ErrLockLost, "com.microsoft:message-lock-lost: The lock supplied is invalid."},
+		{&azservicebus.Error{Code: azservicebus.CodeLockLost}, bus.ErrLockLost, "(locklost): unknown error"},
 		{&azcore.ResponseError{StatusCode: 401, ErrorCode: "Unauthorized"}, bus.ErrUnauthorized, "HTTP 401 Unauthorized"},
 		{&azcore.ResponseError{StatusCode: 404}, bus.ErrNotFound, "HTTP 404"},
 		{errors.New("AzureCLICredential: Azure CLI not found on path\nmore"), bus.ErrUnauthorized, "az CLI credential: AzureCLICredential: Azure CLI not found on path"},

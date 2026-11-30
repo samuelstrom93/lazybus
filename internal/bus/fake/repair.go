@@ -90,7 +90,7 @@ func (b *Backend) SetUnsupported(ns, path string, kind bus.EntityKind, seq int64
 
 // errLockLost is what abandon and complete return for an expired or
 // foreign lock (the SDK's locklost).
-var errLockLost = &bus.Error{Kind: bus.ErrUnknown, Msg: "lock lost: the lock expired or was released"}
+var errLockLost = &bus.Error{Kind: bus.ErrLockLost, Msg: "lock lost: the lock expired or was released"}
 
 // driver implements bus.Driver on the in-memory broker.
 type driver struct{ b *Backend }
@@ -372,7 +372,29 @@ func (b *Backend) PlanBatch(ctx context.Context, req bus.BatchRequest) (bus.Batc
 	return b.svc.PlanBatch(ctx, req)
 }
 
+// PlanBatchGuard implements bus.BatchRepairer with the real algorithm.
+func (b *Backend) PlanBatchGuard(ctx context.Context, ns bus.Namespace, entity bus.Entity, sub bus.SubQueue, maxIndex int) (bus.RepairPlan, error) {
+	return b.svc.PlanBatchGuard(ctx, ns, entity, sub, maxIndex)
+}
+
 // RepairBatch implements bus.BatchRepairer with the real algorithm.
 func (b *Backend) RepairBatch(ctx context.Context, req bus.BatchRequest) (bus.BatchResult, error) {
 	return b.svc.RepairBatch(ctx, req)
+}
+
+var _ bus.BatchDeleter = (*Backend)(nil)
+
+// PlanDelete implements bus.BatchDeleter with the real algorithm.
+func (b *Backend) PlanDelete(ctx context.Context, req bus.DeleteRequest) (bus.DeletePlan, error) {
+	return b.svc.PlanDelete(ctx, req)
+}
+
+// PlanDeleteGuard implements bus.BatchDeleter with the real algorithm.
+func (b *Backend) PlanDeleteGuard(ctx context.Context, ns bus.Namespace, entity bus.Entity, sub bus.SubQueue, maxIndex int) (bus.DeletePlan, error) {
+	return b.svc.PlanDeleteGuard(ctx, ns, entity, sub, maxIndex)
+}
+
+// DeleteBatch implements bus.BatchDeleter with the real algorithm.
+func (b *Backend) DeleteBatch(ctx context.Context, req bus.DeleteRequest) (bus.DeleteResult, error) {
+	return b.svc.DeleteBatch(ctx, req)
 }

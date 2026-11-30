@@ -43,6 +43,10 @@ const (
 	CleanupPending
 	// Cleaned: Finish Cleanup removed the original; nothing was sent.
 	Cleaned
+	// Deleted: DLQ Delete completed the message; nothing was sent.
+	Deleted
+	// CompleteFailed: completion failed with a broker error other than LockLost.
+	CompleteFailed
 )
 
 func (o Outcome) String() string {
@@ -61,6 +65,10 @@ func (o Outcome) String() string {
 		return "CleanupPending"
 	case Cleaned:
 		return "Cleaned"
+	case Deleted:
+		return "Deleted"
+	case CompleteFailed:
+		return "CompleteFailed"
 	}
 	return "Unknown"
 }
@@ -408,9 +416,9 @@ func scanCost(k int) string {
 	return fmt.Sprintf("locks up to %d messages ahead of it briefly; their DeliveryCount does not change", k)
 }
 
-// PlanRepair implements Repairer.
-func (s *Service) PlanRepair(ctx context.Context, req RepairRequest) (RepairPlan, error) {
-	op := fmt.Sprintf("resubmit %s seq %d", sourceLabel(req.Entity), req.SequenceNumber)
+// planTarget runs the target guards once and builds the target/warning fields
+// of a RepairPlan without peeking any message or generating a MessageId.
+func (s *Service) planTarget(ctx context.Context, op string, req RepairRequest) (RepairPlan, error) {
 	p := RepairPlan{
 		Source: sourceLabel(req.Entity), SequenceNumber: req.SequenceNumber,
 		ScanLimit: ScanLimit(req.Index), MarkersRemoved: Markers(),
@@ -423,10 +431,6 @@ func (s *Service) PlanRepair(ctx context.Context, req RepairRequest) (RepairPlan
 	p.Target, p.Subscriptions, p.DuplicateDetection = t, info.Subscriptions, info.DuplicateDetection
 	p.TargetUnknown = info.Unknown
 	p.NewIDByDefault = info.DuplicateDetection
-	p.NewMessageID = req.NewMessageID
-	if p.NewMessageID == "" {
-		p.NewMessageID = s.newID()
-	}
 	if t.Kind == TargetTopic {
 		subs := fmt.Sprintf("%d subscription%s", info.Subscriptions, plural(info.Subscriptions))
 		if info.Unknown {
@@ -441,6 +445,20 @@ func (s *Service) PlanRepair(ctx context.Context, req RepairRequest) (RepairPlan
 	case info.DuplicateDetection:
 		p.Warnings = append(p.Warnings, fmt.Sprintf(
 			"%s has duplicate detection: a copy with the original MessageId may be dropped as a duplicate", t.Name))
+	}
+	return p, nil
+}
+
+// PlanRepair implements Repairer.
+func (s *Service) PlanRepair(ctx context.Context, req RepairRequest) (RepairPlan, error) {
+	op := fmt.Sprintf("resubmit %s seq %d", sourceLabel(req.Entity), req.SequenceNumber)
+	p, err := s.planTarget(ctx, op, req)
+	if err != nil {
+		return p, err
+	}
+	p.NewMessageID = req.NewMessageID
+	if p.NewMessageID == "" {
+		p.NewMessageID = s.newID()
 	}
 	p.Message, p.Found, err = s.precheck(ctx, req)
 	if err == nil && p.Found {

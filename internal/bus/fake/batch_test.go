@@ -233,3 +233,52 @@ func TestBatchErrorsSendNothing(t *testing.T) {
 		})
 	}
 }
+
+func TestFakeDeleteBatchAndGuard(t *testing.T) {
+	b := New()
+	orders := queue("orders")
+	b.SetUnsupported(prod, "orders", bus.KindQueue, 4, "AMQP value body")
+	dlqBefore, activeBefore := len(dlq(b, orders)), len(active(b, orders))
+
+	// PlanBatchGuard runs target guards without peeking.
+	peeks := 0
+	b.SetFault(OpPeek, Fault{Hook: func() { peeks++ }})
+	gp, err := b.PlanBatchGuard(context.Background(), prodNS, orders, bus.DeadLetter, 100)
+	if err != nil || gp.Target.Name != "orders" || gp.ScanLimit != bus.ScanLimit(100) || peeks != 0 {
+		t.Fatalf("PlanBatchGuard: plan=%+v err=%v peeks=%d", gp, err, peeks)
+	}
+
+	// PlanDeleteGuard runs zero broker calls.
+	dp, err := b.PlanDeleteGuard(context.Background(), prodNS, orders, bus.DeadLetter, 100)
+	if err != nil || dp.Source != "orders/$DLQ" || dp.Items != nil || peeks != 0 {
+		t.Fatalf("PlanDeleteGuard: plan=%+v err=%v peeks=%d", dp, err, peeks)
+	}
+	b.SetFault(OpPeek, Fault{})
+
+	// PlanDelete pre-checks items, including Unsupported.
+	req := bus.DeleteRequest{
+		Namespace: prodNS, Entity: orders, SubQueue: bus.DeadLetter,
+		Items: []bus.DeleteItem{{SequenceNumber: 2, Index: 0}, {SequenceNumber: 4, Index: 2}, {SequenceNumber: 999, Index: 3}},
+	}
+	plan, err := b.PlanDelete(context.Background(), req)
+	if err != nil || len(plan.Items) != 3 || !plan.Items[0].Found || !plan.Items[1].Found || plan.Items[2].Found {
+		t.Fatalf("PlanDelete: %+v err=%v", plan, err)
+	}
+
+	// DeleteBatch removes seq 2 and Unsupported seq 4 without sending anything; 999 is NotFoundGone.
+	res, err := b.DeleteBatch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("DeleteBatch err: %v", err)
+	}
+	if res.Items[0].Outcome != bus.Deleted || res.Items[1].Outcome != bus.Deleted || res.Items[2].Outcome != bus.NotFound || res.Items[2].NotFound != bus.NotFoundGone {
+		t.Fatalf("items = %+v", res.Items)
+	}
+	if len(dlq(b, orders)) != dlqBefore-2 || len(active(b, orders)) != activeBefore {
+		t.Fatalf("DLQ %d→%d, active %d→%d", dlqBefore, len(dlq(b, orders)), activeBefore, len(active(b, orders)))
+	}
+	for _, e := range b.Events() {
+		if e.Op == OpSend {
+			t.Fatalf("DeleteBatch sent a message: %v", b.Events())
+		}
+	}
+}

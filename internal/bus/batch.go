@@ -76,8 +76,15 @@ type BatchResult struct {
 // call.
 type BatchRepairer interface {
 	PlanBatch(ctx context.Context, req BatchRequest) (BatchPlan, error)
+	// PlanBatchGuard runs only the target and entity guards once without
+	// per-message peeks, so confirm popups for large multi-chunk selections
+	// can be built from already-loaded rows while each chunk pre-checks at
+	// runtime.
+	PlanBatchGuard(ctx context.Context, ns Namespace, entity Entity, sub SubQueue, maxIndex int) (RepairPlan, error)
 	RepairBatch(ctx context.Context, req BatchRequest) (BatchResult, error)
 }
+
+var _ BatchRepairer = (*Service)(nil)
 
 // Item is req as a RepairRequest for item it.
 func (req BatchRequest) Item(it BatchItem) RepairRequest {
@@ -131,6 +138,13 @@ func (r RepairRequest) String() string {
 	return fmt.Sprintf("resubmit %s seq %d", sourceLabel(r.Entity), r.SequenceNumber)
 }
 
+// PlanBatchGuard implements BatchRepairer: runs the target and entity guards
+// once without per-message peeks or taking any lock.
+func (s *Service) PlanBatchGuard(ctx context.Context, ns Namespace, entity Entity, sub SubQueue, maxIndex int) (RepairPlan, error) {
+	op := fmt.Sprintf("resubmit %s", sourceLabel(entity))
+	return s.planTarget(ctx, op, RepairRequest{Namespace: ns, Entity: entity, SubQueue: sub, Index: maxIndex})
+}
+
 // PlanBatch implements BatchRepairer: the target guards once, then a
 // pre-check of each item, without taking a lock.
 func (s *Service) PlanBatch(ctx context.Context, req BatchRequest) (BatchPlan, error) {
@@ -141,9 +155,8 @@ func (s *Service) PlanBatch(ctx context.Context, req BatchRequest) (BatchPlan, e
 	for _, it := range req.Items {
 		maxIndex = max(maxIndex, it.Index)
 	}
-	first, err := s.PlanRepair(ctx, RepairRequest{Namespace: req.Namespace, Entity: req.Entity, SubQueue: req.SubQueue, Index: maxIndex})
+	first, err := s.planTarget(ctx, req.op(), RepairRequest{Namespace: req.Namespace, Entity: req.Entity, SubQueue: req.SubQueue, Index: maxIndex})
 	p := BatchPlan{RepairPlan: first}
-	p.SequenceNumber, p.Message, p.Found, p.NewMessageID = 0, Message{}, false, ""
 	if err != nil {
 		return p, err
 	}

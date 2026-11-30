@@ -348,7 +348,29 @@ func (b *Backend) PlanBatch(ctx context.Context, req bus.BatchRequest) (bus.Batc
 	return b.service().PlanBatch(ctx, req)
 }
 
+// PlanBatchGuard implements bus.BatchRepairer.
+func (b *Backend) PlanBatchGuard(ctx context.Context, ns bus.Namespace, entity bus.Entity, sub bus.SubQueue, maxIndex int) (bus.RepairPlan, error) {
+	return b.service().PlanBatchGuard(ctx, ns, entity, sub, maxIndex)
+}
+
 // RepairBatch implements bus.BatchRepairer.
 func (b *Backend) RepairBatch(ctx context.Context, req bus.BatchRequest) (bus.BatchResult, error) {
 	return b.service().RepairBatch(ctx, req)
+}
+
+var _ bus.BatchDeleter = (*Backend)(nil)
+
+// PlanDelete implements bus.BatchDeleter.
+func (b *Backend) PlanDelete(ctx context.Context, req bus.DeleteRequest) (bus.DeletePlan, error) {
+	return b.service().PlanDelete(ctx, req)
+}
+
+// PlanDeleteGuard implements bus.BatchDeleter.
+func (b *Backend) PlanDeleteGuard(ctx context.Context, ns bus.Namespace, entity bus.Entity, sub bus.SubQueue, maxIndex int) (bus.DeletePlan, error) {
+	return b.service().PlanDeleteGuard(ctx, ns, entity, sub, maxIndex)
+}
+
+// DeleteBatch implements bus.BatchDeleter.
+func (b *Backend) DeleteBatch(ctx context.Context, req bus.DeleteRequest) (bus.DeleteResult, error) {
+	return b.service().DeleteBatch(ctx, req)
 }
