@@ -230,6 +230,11 @@ func (m Model) messagesTitle(maxW int) []seg {
 
 func (m Model) messagesStatusSegs(short bool) []seg {
 	switch {
+	case m.loadAll:
+		if short {
+			return []seg{{fmt.Sprintf(" %d/%d…", len(m.messages.all), loadAllCap), stDim}}
+		}
+		return []seg{{fmt.Sprintf(" loading %d/%d…", len(m.messages.all), loadAllCap), stDim}}
 	case m.messages.loading:
 		if short {
 			return []seg{{" …", stDim}}
@@ -1159,6 +1164,12 @@ func (m Model) renderOptions() string {
 		r, _ := renderSegs(right, rw, nil)
 		return l + " " + r
 	}
+	if m.loadAll && m.stack.AtRoot() {
+		left = append(left, seg{m.loadAllProgress(), stPlain})
+		l := row(left, max(0, m.width-rw-1), false)
+		r, _ := renderSegs(right, rw, nil)
+		return l + " " + r
+	}
 	if m.stack.Top() == CtxBusy {
 		left = append(left, seg{"working…", stDim})
 	}
@@ -1198,6 +1209,7 @@ func (m Model) barFlags() optionFlags {
 	msg, hasMsg := m.selectedMessage()
 	hasPicks := len(m.pickedSeqs()) > 0 || m.picks.ranging
 	canOperate := m.openNS != nil && m.openEntity != nil && (hasMsg || hasPicks)
+	f.loadAll = m.openNS != nil && m.openEntity != nil && m.messages.more
 	f.pick = canOperate
 	f.export = canOperate
 	f.del = dlqWrite && canOperate
@@ -1239,7 +1251,7 @@ func (m Model) hasEligibleBatch() bool {
 // stay visible: bulk picking and secondary shortcuts first, inspect and
 // tab navigation last.
 var optionsDropOrder = []key.Help{
-	keys.Pick.Help(), keys.Jump.Help(), keys.Filter.Help(), keys.Search.Help(),
+	keys.LoadAll.Help(), keys.Pick.Help(), keys.Jump.Help(), keys.Filter.Help(), keys.Search.Help(),
 	keys.AddPropMsg.Help(), keys.Export.Help(), keys.Delete.Help(), keys.EditBody.Help(),
 	keys.FocusMainOp.Help(), keys.SubQueue.Help(), tabsHint.Help(),
 }

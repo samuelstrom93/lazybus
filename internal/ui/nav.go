@@ -216,6 +216,7 @@ func (m Model) refresh(cur ContextID) (Model, tea.Cmd) {
 	if !m.hasKeepIndex {
 		m.keepIndex, m.keepLoaded, m.hasKeepIndex = m.messages.cursor, len(m.messages.all), true
 	}
+	m.loadAll = false
 	m.hasAfterPage = false
 	cmd := m.peekFrom(*m.openNS, *m.openEntity, m.subQueue, 0)
 	return m, cmd

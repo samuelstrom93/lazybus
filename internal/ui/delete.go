@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -75,9 +76,61 @@ func (m Model) allIndexBySeq(seq int64) int {
 	return 0
 }
 
+// deleteRunState tracks an active single- or multi-chunk DLQ Delete.
+type deleteRunState struct {
+	active         bool
+	req            bus.DeleteRequest
+	source         string
+	chunks         [][]bus.DeleteItem
+	chunkIdx       int
+	doneItems      int
+	stopAfterChunk bool
+	logStart       int
+
+	backup        export.Result
+	backupErr     error
+	counts        map[bus.Outcome]int
+	skipped       int
+	stoppedSeq    int64
+	chunkErr      error
+	chunkErrText  string
+	abandonErrors int
+	changed       bool
+}
+
+func (r deleteRunState) busyState() busyState {
+	if len(r.chunks) > 1 {
+		return multiChunkBusy("deleting", len(r.req.Items), r.chunkIdx, len(r.chunks), r.doneItems, r.stopAfterChunk)
+	}
+	n := len(r.req.Items)
+	return busyState{
+		text:    fmt.Sprintf("deleting %d message%s of %s", n, plural(n), entityLabel(r.req.Entity, bus.DeadLetter)),
+		changes: true,
+	}
+}
+
+func splitDeleteItems(items []bus.DeleteItem, size int) [][]bus.DeleteItem {
+	var chunks [][]bus.DeleteItem
+	for i := 0; i < len(items); i += size {
+		end := min(i+size, len(items))
+		chunks = append(chunks, items[i:end])
+	}
+	return chunks
+}
+
+func buildLocalDeletePlanItems(items []bus.DeleteItem, bySeq map[int64]bus.Message) []bus.DeletePlanItem {
+	out := make([]bus.DeletePlanItem, 0, len(items))
+	for _, it := range items {
+		msg, ok := bySeq[it.SequenceNumber]
+		out = append(out, bus.DeletePlanItem{SequenceNumber: it.SequenceNumber, Found: ok, Message: msg})
+	}
+	return out
+}
+
 // startDelete handles D on Messages and Main: refusals, selection resolution
 // (picked rows in list order, committing an active v range first; otherwise
-// the cursor row), batch-cap check, and PlanDelete pre-check under CtxBusy.
+// the cursor row), and PlanDelete (<= MaxDeleteBatch) or guard-only
+// PlanDeleteGuard (> MaxDeleteBatch) pre-check under CtxBusy.
 func (m Model) startDelete() (Model, tea.Cmd) {
 	if why := m.canDelete(); why != "" {
 		m.setStatus(statusWarn, "%s", why)
@@ -95,22 +148,23 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 		}
 		seqs = []int64{msg.SequenceNumber}
 	}
-	if len(seqs) > bus.MaxDeleteBatch {
-		m.setStatus(statusWarn, "%d picked: one delete removes at most %d", len(seqs), bus.MaxDeleteBatch)
-		return m, nil
-	}
-	req := bus.DeleteRequest{
-		Namespace: *m.openNS,
-		Entity:    *m.openEntity,
-		SubQueue:  bus.DeadLetter,
-		Items:     make([]bus.DeleteItem, 0, len(seqs)),
-	}
-	for _, seq := range seqs {
-		req.Items = append(req.Items, bus.DeleteItem{SequenceNumber: seq, Index: m.allIndexBySeq(seq)})
-	}
+	req, maxIndex := m.buildDeleteRequest(seqs)
 	m.busy = busyState{text: fmt.Sprintf("checking %d message%s of %s", len(seqs), plural(len(seqs)), entityLabel(req.Entity, bus.DeadLetter))}
 	m.stack.Push(CtxBusy)
 	be, timeout := m.be, m.repairTimeout()
+	if len(seqs) > bus.MaxDeleteBatch {
+		localItems := buildLocalDeletePlanItems(req.Items, localMessageMap(m.messages.all))
+		plan := func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			p, err := call(func() (bus.DeletePlan, error) {
+				return be.PlanDeleteGuard(ctx, req.Namespace, req.Entity, bus.DeadLetter, maxIndex)
+			})
+			p.Items = localItems
+			return deletePlanDoneMsg{req: req, plan: p, err: err}
+		}
+		return m, tea.Batch(plan, m.spin.Tick)
+	}
 	plan := func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -118,6 +172,22 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 		return deletePlanDoneMsg{req: req, plan: p, err: err}
 	}
 	return m, tea.Batch(plan, m.spin.Tick)
+}
+
+func (m Model) buildDeleteRequest(seqs []int64) (bus.DeleteRequest, int) {
+	req := bus.DeleteRequest{
+		Namespace: *m.openNS,
+		Entity:    *m.openEntity,
+		SubQueue:  bus.DeadLetter,
+		Items:     make([]bus.DeleteItem, 0, len(seqs)),
+	}
+	maxIndex := 0
+	for _, seq := range seqs {
+		idx := m.allIndexBySeq(seq)
+		maxIndex = max(maxIndex, idx)
+		req.Items = append(req.Items, bus.DeleteItem{SequenceNumber: seq, Index: idx})
+	}
+	return req, maxIndex
 }
 
 func (m Model) deletePlanDone(msg deletePlanDoneMsg) (Model, tea.Cmd) {
@@ -156,15 +226,17 @@ func (m Model) deletePlanDone(msg deletePlanDoneMsg) (Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-// executeDelete writes the mandatory upfront .jsonl backup of original broker
-// messages before calling DeleteBatch. If backup writing fails, it aborts with
-// zero broker delete calls.
+// executeDelete writes ONE mandatory upfront .jsonl backup of ALL selected
+// original broker messages before chunk 1 calls DeleteBatch. If backup writing
+// fails, it aborts completely with zero broker delete calls.
 func (m Model) executeDelete(c confirmState) (Model, tea.Cmd) {
 	req := c.del
-	n := len(req.Items)
-	m.busy = busyState{
-		text:    fmt.Sprintf("deleting %d message%s of %s", n, plural(n), entityLabel(req.Entity, bus.DeadLetter)),
-		changes: true,
+	m.deleteRun = deleteRunState{
+		active:   true,
+		req:      req,
+		source:   c.delPlan.Source,
+		chunks:   splitDeleteItems(req.Items, bus.MaxDeleteBatch),
+		logStart: len(m.log),
 	}
 	m.stack.Push(CtxBusy)
 	expReq := export.Request{
@@ -175,52 +247,95 @@ func (m Model) executeDelete(c confirmState) (Model, tea.Cmd) {
 		Messages:  c.delMsgs,
 		Now:       m.opts.Now(),
 	}
-	be, timeout := m.be, m.repairTimeout()+time.Duration(n)*m.opts.CallTimeout
+	return m, m.launchDeleteChunk(&expReq)
+}
+
+func (m *Model) launchDeleteChunk(expReq *export.Request) tea.Cmd {
+	raw := m.deleteRun.chunks[m.deleteRun.chunkIdx]
+	items := make([]bus.DeleteItem, len(raw))
+	for i, it := range raw {
+		it.Index = m.allIndexOrKeep(it.SequenceNumber, it.Index)
+		items[i] = it
+	}
+	chunkReq := bus.DeleteRequest{
+		Namespace: m.deleteRun.req.Namespace,
+		Entity:    m.deleteRun.req.Entity,
+		SubQueue:  m.deleteRun.req.SubQueue,
+		Items:     items,
+	}
+	m.busy = m.deleteRun.busyState()
+	be, timeout := m.be, m.repairTimeout()+time.Duration(len(chunkReq.Items))*m.opts.CallTimeout
 	run := func() tea.Msg {
 		defer holdSignals()()
-		backup, err := writeExport(expReq)
-		if err != nil {
-			return deleteDoneMsg{req: req, backupErr: err}
+		var backup export.Result
+		if expReq != nil {
+			var err error
+			backup, err = writeExport(*expReq)
+			if err != nil {
+				return deleteDoneMsg{req: chunkReq, backupErr: err}
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		res, err := call(func() (bus.DeleteResult, error) { return be.DeleteBatch(ctx, req) })
-		return deleteDoneMsg{req: req, backup: backup, res: res, err: err}
+		res, err := call(func() (bus.DeleteResult, error) { return be.DeleteBatch(ctx, chunkReq) })
+		return deleteDoneMsg{req: chunkReq, backup: backup, res: res, err: err}
 	}
-	return m, tea.Batch(run, m.spin.Tick)
+	return tea.Batch(run, m.spin.Tick)
 }
 
 func (m Model) deleteDone(msg deleteDoneMsg) (Model, tea.Cmd) {
-	m.endBusy()
+	if !m.deleteRun.active {
+		m.deleteRun = deleteRunState{
+			active:   true,
+			req:      msg.req,
+			source:   msg.res.Source,
+			chunks:   [][]bus.DeleteItem{msg.req.Items},
+			logStart: len(m.log),
+		}
+	}
 	if msg.backupErr != nil {
-		text := fmt.Sprintf("%s aborted: backup failed: %v", deleteOp(msg.req), msg.backupErr)
+		text := fmt.Sprintf("%s aborted: backup failed: %v", deleteOp(m.deleteRun.req), msg.backupErr)
 		m.logf(true, "%s", text)
-		m.setStatus(statusErr, "%s", text)
-		return m, nil
+		m.deleteRun.backupErr = msg.backupErr
+		m.deleteRun.chunkErrText = text
+		return m.finishDeleteRun(nil)
 	}
 	if msg.backup.Path != "" {
+		m.deleteRun.backup = msg.backup
 		m.logf(false, "backup %d message%s → %s", msg.backup.Count, plural(msg.backup.Count), msg.backup.Path)
+	}
+	if m.deleteRun.source == "" && msg.res.Source != "" {
+		m.deleteRun.source = msg.res.Source
 	}
 	for _, l := range msg.res.Log {
 		m.logBusLine(l)
 	}
+	m.deleteRun.abandonErrors += len(msg.res.AbandonErrors)
 	if msg.err != nil {
 		text := errText(deleteOp(msg.req), msg.err)
 		m.logf(true, "%s", text)
-		m.setStatus(statusErr, "%s", text)
-		return m, nil
+		m.deleteRun.chunkErr = msg.err
+		m.deleteRun.chunkErrText = text
+		m.deleteRun.skipped += len(msg.req.Items)
+		return m.finishDeleteRun(nil)
 	}
-	counts, skipped, cmds := m.applyDeleteItems(msg)
-	if counts[bus.Deleted] > 0 {
-		cmds = append(cmds, m.refreshRepairCounts(msg.req.Namespace))
+	cmds := m.applyDeleteChunk(msg)
+	stop := m.deleteRun.stoppedSeq != 0 ||
+		m.deleteRun.stopAfterChunk ||
+		m.quitAfterCall != nil ||
+		m.deleteRun.chunkIdx+1 >= len(m.deleteRun.chunks)
+	if !stop {
+		m.deleteRun.chunkIdx++
+		return m, m.launchDeleteChunk(nil)
 	}
-	m.status = deleteStatus(msg, counts, skipped)
-	return m, tea.Batch(cmds...)
+	return m.finishDeleteRun(cmds)
 }
 
-func (m *Model) applyDeleteItems(msg deleteDoneMsg) (map[bus.Outcome]int, int, []tea.Cmd) {
-	counts := map[bus.Outcome]int{}
-	skipped := 0
+func (m *Model) applyDeleteChunk(msg deleteDoneMsg) []tea.Cmd {
+	counts := maps.Clone(m.deleteRun.counts)
+	if counts == nil {
+		counts = map[bus.Outcome]int{}
+	}
 	var cmds []tea.Cmd
 	for i, it := range msg.req.Items {
 		if i >= len(msg.res.Items) {
@@ -228,17 +343,45 @@ func (m *Model) applyDeleteItems(msg deleteDoneMsg) (map[bus.Outcome]int, int, [
 		}
 		ir := msg.res.Items[i]
 		if ir.Skipped != "" {
-			skipped++
+			m.deleteRun.skipped++
 			m.logf(true, "delete %s seq %d: %s", msg.res.Source, it.SequenceNumber, ir.Skipped)
 			continue
 		}
 		counts[ir.Outcome]++
+		if ir.Outcome == bus.Deleted {
+			m.deleteRun.changed = true
+		}
 		m.logDeleteOutcome(msg.res.Source, ir)
 		if cmd := m.deleteOutcomeRow(msg.req, ir); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
-	return counts, skipped, cmds
+	m.deleteRun.counts = counts
+	m.deleteRun.doneItems += len(msg.req.Items)
+	if msg.res.Stopped != 0 {
+		m.deleteRun.stoppedSeq = msg.res.Stopped
+	}
+	return cmds
+}
+
+func (m Model) finishDeleteRun(cmds []tea.Cmd) (Model, tea.Cmd) {
+	run := m.deleteRun
+	unstarted := 0
+	for j := run.chunkIdx + 1; j < len(run.chunks); j++ {
+		unstarted += len(run.chunks[j])
+	}
+	if unstarted > 0 && run.backupErr == nil {
+		run.skipped += unstarted
+		m.logf(true, "delete %s: %d remaining message%s not attempted", entityLabel(run.req.Entity, bus.DeadLetter), unstarted, plural(unstarted))
+	}
+	m.endBusy()
+	m.deleteRun = deleteRunState{}
+	if run.changed {
+		cmds = append(cmds, m.refreshRepairCounts(run.req.Namespace))
+	}
+	m.status = deleteRunStatus(run, unstarted, m.quitAfterCall != nil)
+	cmd := m.finishCall(tea.Batch(cmds...), deleteRunFailed(run), run.logStart)
+	return m, cmd
 }
 
 func (m *Model) deleteOutcomeRow(req bus.DeleteRequest, ir bus.DeleteItemResult) tea.Cmd {
@@ -272,36 +415,53 @@ func (m *Model) logDeleteOutcome(source string, ir bus.DeleteItemResult) {
 	}
 }
 
-func deleteStatus(msg deleteDoneMsg, counts map[bus.Outcome]int, skipped int) statusLine {
+func deleteRunStatus(run deleteRunState, unstarted int, quitRequested bool) statusLine {
+	if run.backupErr != nil || (run.chunkErr != nil && len(run.chunks) == 1) {
+		return statusLine{text: run.chunkErrText, level: statusErr}
+	}
 	var parts []string
 	for _, o := range []bus.Outcome{bus.Deleted, bus.NotFound, bus.LockLost, bus.CompleteFailed} {
-		if n := counts[o]; n > 0 {
+		if n := run.counts[o]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, o))
 		}
 	}
-	if skipped > 0 {
-		parts = append(parts, fmt.Sprintf("%d not attempted", skipped))
+	if run.skipped > 0 {
+		parts = append(parts, fmt.Sprintf("%d not attempted", run.skipped))
 	}
-	n := len(msg.req.Items)
-	text := fmt.Sprintf("Delete %d of %s: %s", n, msg.res.Source, strings.Join(parts, ", "))
+	n := len(run.req.Items)
+	text := fmt.Sprintf("Delete %d of %s: %s", n, run.source, strings.Join(parts, ", "))
 	level := statusOK
 	switch {
-	case counts[bus.CompleteFailed] > 0:
+	case run.chunkErr != nil || run.counts[bus.CompleteFailed] > 0:
 		level = statusErr
-	case counts[bus.Deleted] < n:
+	case run.counts[bus.Deleted] < n:
 		level = statusWarn
 	}
-	if msg.res.Stopped != 0 {
-		text += fmt.Sprintf(" — stopped at seq %d; remaining items stay picked (D to retry)", msg.res.Stopped)
+	switch {
+	case run.stoppedSeq != 0:
+		text += fmt.Sprintf(" — stopped at seq %d; remaining items stay picked (D to retry)", run.stoppedSeq)
+	case run.chunkErr != nil:
+		text += " — stopped on error: " + shortErr(run.chunkErr)
+	case run.stopAfterChunk && unstarted > 0:
+		text += fmt.Sprintf(" — stopped after chunk %d/%d; remaining items stay picked (D to retry)", run.chunkIdx+1, len(run.chunks))
+	case quitRequested && unstarted > 0:
+		text += fmt.Sprintf(" — stopped after chunk %d/%d (quit requested)", run.chunkIdx+1, len(run.chunks))
 	}
-	if ab := len(msg.res.AbandonErrors); ab > 0 {
-		text += fmt.Sprintf(" (%d abandon error%s, see log)", ab, plural(ab))
+	if run.abandonErrors > 0 {
+		text += fmt.Sprintf(" (%d abandon error%s, see log)", run.abandonErrors, plural(run.abandonErrors))
 		level = max(level, statusWarn)
 	}
-	if msg.backup.Path != "" {
-		text += " (backup → " + msg.backup.Path + ")"
+	if run.backup.Path != "" {
+		text += " (backup → " + run.backup.Path + ")"
 	}
 	return statusLine{text: text, level: level}
+}
+
+func deleteRunFailed(run deleteRunState) bool {
+	if run.backupErr != nil || run.chunkErr != nil || run.skipped > 0 {
+		return true
+	}
+	return run.counts[bus.CompleteFailed] > 0 || run.counts[bus.LockLost] > 0
 }
 
 // --- confirm popup ---------------------------------------------------------
@@ -311,14 +471,21 @@ func (m Model) deleteBlocks(b *confirmBuilder) (title string, footer []seg) {
 	c := m.confirm
 	p := c.delPlan
 	n := len(c.del.Items)
+	chunks := chunkCount(n, bus.MaxDeleteBatch)
 	title = fmt.Sprintf("Delete %d message%s", n, plural(n))
 	b.field("Source", p.Source, statusInfo, false)
 	b.field("Count", fmt.Sprintf("%d message%s", n, plural(n)), statusInfo, false)
+	if chunks > 1 {
+		b.field("Chunks", fmt.Sprintf("%d chunks of up to %d", chunks, bus.MaxDeleteBatch), statusInfo, false)
+	}
+	if len(c.delMsgs) > confirmPreviewLimit {
+		b.field("Reasons", reasonSummary(c.delMsgs), statusInfo, false)
+	}
 	lines := make([]string, 0, len(c.delMsgs))
 	for _, msg := range c.delMsgs {
 		lines = append(lines, m.deleteMessageLine(msg))
 	}
-	b.list("Messages", lines)
+	b.cappedList("Messages", lines, confirmPreviewLimit)
 	var gone []string
 	for _, it := range p.Items {
 		if !it.Found {

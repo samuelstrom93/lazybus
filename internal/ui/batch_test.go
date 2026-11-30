@@ -100,22 +100,28 @@ func TestBulkResubmitStopsAtSendUncertain(t *testing.T) {
 	if !hasLog(m, "not attempted") {
 		t.Fatalf("log %+v", m.log)
 	}
+	// Partial-stop pick retention: completed seqs[0] was unpicked; marked seqs[1]
+	// and unattempted seqs[2] remain picked.
+	if got := m.pickedSeqs(); len(got) != 2 || got[0] != seqs[1] || got[1] != seqs[2] {
+		t.Fatalf("partial-stop picks = %v, want [%d %d]", got, seqs[1], seqs[2])
+	}
 
 	// The marked row is refused in the next batch.
-	m = keysIn(t, m, "g", "v", "j", "j", "v", "r")
+	m = keysIn(t, m, "r")
 	if m.stack.Top() != CtxMessages || !strings.Contains(m.status.text, "is SendUncertain") {
 		t.Fatalf("top %v status %q", m.stack.Top(), m.status.text)
 	}
 }
 
-func TestBulkResubmitRefusesOverCap(t *testing.T) {
-	m := keysIn(t, onOrders(t, fake.New()), "v")
-	for range bus.MaxBatch {
-		m = keysIn(t, m, "j")
+func TestBulkResubmitOverMaxBatchOpensMultiChunkConfirm(t *testing.T) {
+	be := fake.New(fake.WithDeadLetters("sb-prod-weu", "orders", bus.MaxBatch+10))
+	m := keysIn(t, onOrders(t, be), "L", "v", "G", "v", "r")
+	if m.stack.Top() != CtxConfirm || m.confirm.kind != confirmBatch || len(m.confirm.batch.Items) != bus.MaxBatch+10 {
+		t.Fatalf("top %v kind %v items %d", m.stack.Top(), m.confirm.kind, len(m.confirm.batch.Items))
 	}
-	m = keysIn(t, m, "r")
-	if m.stack.Top() != CtxMessages || !strings.Contains(m.status.text, "26 picked") {
-		t.Fatalf("top %v status %q", m.stack.Top(), m.status.text)
+	text := stripBoxes(m.View().Content)
+	if !strings.Contains(text, "2 chunks of up to 50") {
+		t.Fatalf("expected multi-chunk note in confirm:\n%s", screenText(m))
 	}
 }
 

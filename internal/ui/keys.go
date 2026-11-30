@@ -35,6 +35,7 @@ type keyMap struct {
 	Open          key.Binding // Namespaces, Entities
 	FocusMainOp   key.Binding // Messages: enter
 	SubQueue      key.Binding // Messages: tab
+	LoadAll       key.Binding // Messages: L
 	Resubmit      key.Binding // Messages, Main: r
 	FinishCleanup key.Binding // Messages, Main: c
 	Delete        key.Binding // Messages, Main: D
@@ -112,6 +113,7 @@ var keys = keyMap{
 	Open:        key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open")),
 	FocusMainOp: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "inspect")),
 	SubQueue:    key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "DLQ/Active")),
+	LoadAll:     key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "load all")),
 
 	Resubmit:      key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "resubmit")),
 	FinishCleanup: key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "finish cleanup")),
@@ -168,7 +170,7 @@ func contextBindings(c ContextID) []key.Binding {
 	case CtxEntities:
 		return []key.Binding{keys.Open, keys.Sort}
 	case CtxMessages:
-		return []key.Binding{keys.FocusMainOp, keys.SubQueue, keys.Resubmit, keys.FinishCleanup,
+		return []key.Binding{keys.FocusMainOp, keys.SubQueue, keys.LoadAll, keys.Resubmit, keys.FinishCleanup,
 			keys.Delete, keys.Export, keys.AddPropMsg, keys.EditBody, keys.Discard, keys.Pick, keys.PickRange, keys.PickReason}
 	case CtxMain:
 		return []key.Binding{keys.Back, keys.Resubmit, keys.FinishCleanup, keys.Delete, keys.Export,
@@ -208,6 +210,7 @@ func globalBindings() []key.Binding {
 
 // optionFlags say which context keys apply to the selected message.
 type optionFlags struct {
+	loadAll bool    // L: entity open and more pages may follow (DLQ or Active, including --read-only)
 	repair  bool    // r: DLQ tab, not --read-only, and allowed for the selected row / picks
 	del     bool    // D: DLQ tab, not --read-only, entity open with a message or picks
 	pick    bool    // space: entity open with a message or picks (DLQ or Active, including --read-only)
@@ -235,6 +238,10 @@ func optionsBindings(c ContextID, f optionFlags) []key.Binding { //nolint:gocogn
 		switch b.Help() {
 		case keys.PickRange.Help(), keys.PickReason.Help():
 			continue // in the ? menu; the bar has room for space only
+		case keys.LoadAll.Help():
+			if !f.loadAll {
+				continue
+			}
 		case keys.Resubmit.Help():
 			if !f.repair {
 				continue

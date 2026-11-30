@@ -6,9 +6,11 @@ import (
 )
 
 // MaxBatch is the most messages one bulk DLQ Repair moves. The scan holds
-// the locks of every message up to the last one, and the sends run while
-// they last (LockMargin before the first expires), so a batch stays small.
-const MaxBatch = 25
+// the locks of every message up to the last one, and the sends and completes
+// run while they last (LockMargin before the first expires). Sized from real
+// Azure Service Bus measurements in docs/spike-bulk-sizing.md (50 settles in
+// ~6.1s with ~13.9s headroom before LockMargin on a 30s lock).
+const MaxBatch = 50
 
 // BatchItem is one message of a bulk DLQ Repair.
 type BatchItem struct {

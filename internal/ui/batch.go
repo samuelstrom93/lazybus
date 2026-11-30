@@ -260,7 +260,66 @@ func (m *Model) pickAllVisible() {
 
 // --- resubmit --------------------------------------------------------------
 
-// startBatch is r with picked rows: refusals, then the pre-check.
+// batchRunState tracks an active single- or multi-chunk bulk resubmit.
+type batchRunState struct {
+	active         bool
+	req            bus.BatchRequest
+	target         bus.Target
+	source         string
+	chunks         [][]bus.BatchItem
+	chunkIdx       int
+	doneItems      int
+	stopAfterChunk bool
+	logStart       int
+
+	counts        map[bus.Outcome]int
+	skipped       int
+	stoppedSeq    int64
+	chunkErr      error
+	chunkErrText  string
+	abandonErrors int
+	changed       bool
+}
+
+func (r batchRunState) busyState() busyState {
+	if len(r.chunks) > 1 {
+		return multiChunkBusy("resubmitting", len(r.req.Items), r.chunkIdx, len(r.chunks), r.doneItems, r.stopAfterChunk)
+	}
+	n := len(r.req.Items)
+	return busyState{
+		text:    fmt.Sprintf("resubmitting %d message%s of %s → %s %s", n, plural(n), entityLabel(r.req.Entity, bus.DeadLetter), r.target.Kind, r.target.Name),
+		changes: true,
+	}
+}
+
+func splitBatchItems(items []bus.BatchItem, size int) [][]bus.BatchItem {
+	var chunks [][]bus.BatchItem
+	for i := 0; i < len(items); i += size {
+		end := min(i+size, len(items))
+		chunks = append(chunks, items[i:end])
+	}
+	return chunks
+}
+
+func buildLocalBatchPlanItems(items []bus.BatchItem, bySeq map[int64]bus.Message) []bus.BatchPlanItem {
+	out := make([]bus.BatchPlanItem, 0, len(items))
+	for _, it := range items {
+		msg, ok := bySeq[it.SequenceNumber]
+		pi := bus.BatchPlanItem{SequenceNumber: it.SequenceNumber, Found: ok, Message: msg}
+		if ok {
+			if err := it.Edits.Validate(); err != nil {
+				pi.Refused = "refused: " + err.Error()
+			} else if msg.Unsupported != "" {
+				pi.Refused = fmt.Sprintf("refused: unsupported AMQP body or id; not repaired (%s)", msg.Unsupported)
+			}
+		}
+		out = append(out, pi)
+	}
+	return out
+}
+
+// startBatch is r with picked rows: refusals, then the pre-check (PlanBatch
+// for <= MaxBatch, guard-only PlanBatchGuard for larger multi-chunk runs).
 func (m Model) startBatch() (Model, tea.Cmd) {
 	if why := m.canBatch(); why != "" {
 		m.setStatus(statusWarn, "%s", why)
@@ -270,34 +329,26 @@ func (m Model) startBatch() (Model, tea.Cmd) {
 		m.commitRange()
 	}
 	seqs := m.pickedSeqs()
-	if len(seqs) > bus.MaxBatch {
-		m.setStatus(statusWarn, "%d picked: one resubmit moves at most %d", len(seqs), bus.MaxBatch)
+	if why := m.markedRefusal(seqs); why != "" {
+		m.setStatus(statusWarn, "%s", why)
 		return m, nil
 	}
-	var marked []string
-	for _, seq := range seqs {
-		if mk, ok := m.markOf(seq); ok {
-			marked = append(marked, fmt.Sprintf("seq %d is %s", seq, mk.outcome))
-		}
-	}
-	if len(marked) > 0 {
-		m.setStatus(statusWarn, "%s: resolve it with r or c on its own (space unpicks)", strings.Join(marked, ", "))
-		return m, nil
-	}
-	req := bus.BatchRequest{Namespace: *m.openNS, Entity: *m.openEntity, SubQueue: bus.DeadLetter}
-	for _, seq := range seqs {
-		idx := 0
-		for i, msg := range m.messages.all {
-			if msg.SequenceNumber == seq {
-				idx = i
-			}
-		}
-		// The repair consumes each message's Pending Edits.
-		req.Items = append(req.Items, bus.BatchItem{SequenceNumber: seq, Index: idx, Edits: m.editsOf(seq).Edits})
-	}
+	req, maxIndex := m.buildBatchRequest(seqs)
 	m.busy = busyState{text: fmt.Sprintf("checking %d message%s of %s", len(seqs), plural(len(seqs)), entityLabel(req.Entity, bus.DeadLetter))}
 	m.stack.Push(CtxBusy)
 	be, timeout := m.be, m.repairTimeout()
+	if len(seqs) > bus.MaxBatch {
+		localItems := buildLocalBatchPlanItems(req.Items, localMessageMap(m.messages.all))
+		plan := func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			rp, err := call(func() (bus.RepairPlan, error) {
+				return be.PlanBatchGuard(ctx, req.Namespace, req.Entity, bus.DeadLetter, maxIndex)
+			})
+			return batchPlanDoneMsg{req: req, plan: bus.BatchPlan{RepairPlan: rp, Items: localItems}, err: err}
+		}
+		return m, tea.Batch(plan, m.spin.Tick)
+	}
 	plan := func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -305,6 +356,36 @@ func (m Model) startBatch() (Model, tea.Cmd) {
 		return batchPlanDoneMsg{req: req, plan: p, err: err}
 	}
 	return m, tea.Batch(plan, m.spin.Tick)
+}
+
+func (m Model) markedRefusal(seqs []int64) string {
+	var marked []string
+	for _, seq := range seqs {
+		if mk, ok := m.markOf(seq); ok {
+			marked = append(marked, fmt.Sprintf("seq %d is %s", seq, mk.outcome))
+		}
+	}
+	if len(marked) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s: resolve it with r or c on its own (space unpicks)", strings.Join(marked, ", "))
+}
+
+func (m Model) buildBatchRequest(seqs []int64) (bus.BatchRequest, int) {
+	req := bus.BatchRequest{
+		Namespace: *m.openNS,
+		Entity:    *m.openEntity,
+		SubQueue:  bus.DeadLetter,
+		Items:     make([]bus.BatchItem, 0, len(seqs)),
+	}
+	maxIndex := 0
+	for _, seq := range seqs {
+		idx := m.allIndexBySeq(seq)
+		maxIndex = max(maxIndex, idx)
+		// The repair consumes each message's Pending Edits.
+		req.Items = append(req.Items, bus.BatchItem{SequenceNumber: seq, Index: idx, Edits: m.editsOf(seq).Edits})
+	}
+	return req, maxIndex
 }
 
 func batchOp(req bus.BatchRequest) string {
@@ -349,43 +430,96 @@ func (m Model) batchPlanDone(msg batchPlanDoneMsg) (Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-// executeBatch runs the confirmed bulk resubmit.
+// executeBatch starts the confirmed single- or multi-chunk bulk resubmit.
 func (m Model) executeBatch(c confirmState) (Model, tea.Cmd) {
 	req := c.batch
 	req.MessageID = bus.MessageIDKeep
 	if c.newID {
 		req.MessageID = bus.MessageIDNew
 	}
-	t := c.batchPlan.Target
-	m.busy = busyState{fmt.Sprintf("resubmitting %d message%s of %s → %s %s", len(req.Items), plural(len(req.Items)), entityLabel(req.Entity, bus.DeadLetter), t.Kind, t.Name), true}
+	m.batchRun = batchRunState{
+		active:   true,
+		req:      req,
+		target:   c.batchPlan.Target,
+		source:   c.batchPlan.Source,
+		chunks:   splitBatchItems(req.Items, bus.MaxBatch),
+		logStart: len(m.log),
+	}
 	m.stack.Push(CtxBusy)
+	return m, m.launchBatchChunk()
+}
+
+func (m *Model) launchBatchChunk() tea.Cmd {
+	raw := m.batchRun.chunks[m.batchRun.chunkIdx]
+	items := make([]bus.BatchItem, len(raw))
+	for i, it := range raw {
+		it.Index = m.allIndexOrKeep(it.SequenceNumber, it.Index)
+		items[i] = it
+	}
+	chunkReq := bus.BatchRequest{
+		Namespace: m.batchRun.req.Namespace,
+		Entity:    m.batchRun.req.Entity,
+		SubQueue:  m.batchRun.req.SubQueue,
+		MessageID: m.batchRun.req.MessageID,
+		Items:     items,
+	}
+	m.busy = m.batchRun.busyState()
 	// One repair's budget plus a call per message for its send and complete.
-	be, timeout := m.be, m.repairTimeout()+time.Duration(len(req.Items))*m.opts.CallTimeout
+	be, timeout := m.be, m.repairTimeout()+time.Duration(len(chunkReq.Items))*m.opts.CallTimeout
 	run := func() tea.Msg {
 		// As for one message: the outcome must reach the log and the rows.
 		defer holdSignals()()
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		res, err := call(func() (bus.BatchResult, error) { return be.RepairBatch(ctx, req) })
-		return batchDoneMsg{req: req, res: res, err: err}
+		res, err := call(func() (bus.BatchResult, error) { return be.RepairBatch(ctx, chunkReq) })
+		return batchDoneMsg{req: chunkReq, res: res, err: err}
 	}
-	return m, tea.Batch(run, m.spin.Tick)
+	return tea.Batch(run, m.spin.Tick)
 }
 
 func (m Model) batchDone(msg batchDoneMsg) (Model, tea.Cmd) {
-	m.endBusy()
-	m.clearPicks()
+	if !m.batchRun.active {
+		var target bus.Target
+		if len(msg.res.Items) > 0 {
+			target = msg.res.Items[0].Target
+		}
+		m.batchRun = batchRunState{
+			active:   true,
+			req:      msg.req,
+			target:   target,
+			chunks:   [][]bus.BatchItem{msg.req.Items},
+			logStart: len(m.log),
+		}
+	}
 	for _, l := range msg.res.Log {
 		m.logBusLine(l)
 	}
+	m.batchRun.abandonErrors += len(msg.res.AbandonErrors)
 	if msg.err != nil {
 		text := repairErrorText(batchOp(msg.req), msg.err, true)
 		m.logf(true, "%s", text)
-		m.setStatus(statusErr, "%s", text)
-		return m, nil
+		m.batchRun.chunkErr = msg.err
+		m.batchRun.chunkErrText = text
+		m.batchRun.skipped += len(msg.req.Items)
+		return m.finishBatchRun(nil)
 	}
-	counts := map[bus.Outcome]int{}
-	skipped := 0
+	cmds := m.applyBatchChunk(msg)
+	stop := m.batchRun.stoppedSeq != 0 ||
+		m.batchRun.stopAfterChunk ||
+		m.quitAfterCall != nil ||
+		m.batchRun.chunkIdx+1 >= len(m.batchRun.chunks)
+	if !stop {
+		m.batchRun.chunkIdx++
+		return m, m.launchBatchChunk()
+	}
+	return m.finishBatchRun(cmds)
+}
+
+func (m *Model) applyBatchChunk(msg batchDoneMsg) []tea.Cmd {
+	counts := maps.Clone(m.batchRun.counts)
+	if counts == nil {
+		counts = map[bus.Outcome]int{}
+	}
 	var cmds []tea.Cmd
 	for i, it := range msg.req.Items {
 		if i >= len(msg.res.Items) {
@@ -394,67 +528,102 @@ func (m Model) batchDone(msg batchDoneMsg) (Model, tea.Cmd) {
 		ir := msg.res.Items[i]
 		r := msg.req.Item(it)
 		if ir.Skipped != "" {
-			skipped++
+			m.batchRun.skipped++
 			m.logf(true, "%s: %s", confirmRepair.op(r), ir.Skipped)
 			continue
 		}
+		if m.batchRun.target.Name == "" && ir.Target.Name != "" {
+			m.batchRun.target = ir.Target
+		}
 		counts[ir.Outcome]++
 		m.logOutcome(confirmRepair, r, ir.RepairResult)
-		cmds = append(cmds, m.outcomeRows(r, ir.RepairResult))
+		if ir.Outcome == bus.Resubmitted || (ir.Outcome == bus.NotFound && ir.NotFound != bus.NotFoundScan) {
+			m.setPicked(false, it.SequenceNumber)
+		}
+		if ir.Outcome == bus.Resubmitted || ir.Outcome == bus.SendUncertain || ir.Outcome == bus.CleanupPending {
+			m.batchRun.changed = true
+		}
+		if cmd := m.outcomeRows(r, ir.RepairResult); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
-	if counts[bus.Resubmitted] > 0 || counts[bus.SendUncertain] > 0 || counts[bus.CleanupPending] > 0 {
-		cmds = append(cmds, m.refreshRepairCounts(msg.req.Namespace))
+	m.batchRun.counts = counts
+	m.batchRun.doneItems += len(msg.req.Items)
+	if msg.res.Stopped != 0 {
+		m.batchRun.stoppedSeq = msg.res.Stopped
 	}
-	m.status = batchStatus(msg, counts, skipped)
-	return m, tea.Batch(cmds...)
+	return cmds
 }
 
-// batchStatus sums up a bulk resubmit for the status bar.
-func batchStatus(msg batchDoneMsg, counts map[bus.Outcome]int, skipped int) statusLine {
-	t := msg.res.Items[0].Target
+func (m Model) finishBatchRun(cmds []tea.Cmd) (Model, tea.Cmd) {
+	run := m.batchRun
+	unstarted := 0
+	for j := run.chunkIdx + 1; j < len(run.chunks); j++ {
+		unstarted += len(run.chunks[j])
+	}
+	if unstarted > 0 {
+		run.skipped += unstarted
+		m.logf(true, "resubmit %s: %d remaining message%s not attempted", entityLabel(run.req.Entity, bus.DeadLetter), unstarted, plural(unstarted))
+	}
+	m.endBusy()
+	m.batchRun = batchRunState{}
+	if run.changed {
+		cmds = append(cmds, m.refreshRepairCounts(run.req.Namespace))
+	}
+	m.status = batchRunStatus(run, unstarted, m.quitAfterCall != nil)
+	cmd := m.finishCall(tea.Batch(cmds...), batchRunFailed(run), run.logStart)
+	return m, cmd
+}
+
+func batchRunStatus(run batchRunState, unstarted int, quitRequested bool) statusLine {
+	if run.chunkErr != nil && len(run.chunks) == 1 {
+		return statusLine{text: run.chunkErrText, level: statusErr}
+	}
 	var parts []string
 	for _, o := range []bus.Outcome{bus.Resubmitted, bus.NotFound, bus.LockLost, bus.SendFailed, bus.SendUncertain, bus.CleanupPending} {
-		if n := counts[o]; n > 0 {
+		if n := run.counts[o]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, o))
 		}
 	}
-	if skipped > 0 {
-		parts = append(parts, fmt.Sprintf("%d not attempted", skipped))
+	if run.skipped > 0 {
+		parts = append(parts, fmt.Sprintf("%d not attempted", run.skipped))
 	}
-	text := fmt.Sprintf("Resubmit %d → %s %s: %s", len(msg.req.Items), t.Kind, t.Name, strings.Join(parts, ", "))
+	total := len(run.req.Items)
+	text := fmt.Sprintf("Resubmit %d → %s %s: %s", total, run.target.Kind, run.target.Name, strings.Join(parts, ", "))
 	level := statusOK
 	switch {
-	case counts[bus.SendFailed] > 0 || counts[bus.CleanupPending] > 0:
+	case run.chunkErr != nil || run.counts[bus.SendFailed] > 0 || run.counts[bus.CleanupPending] > 0:
 		level = statusErr
-	case counts[bus.Resubmitted] < len(msg.req.Items):
+	case run.counts[bus.Resubmitted] < total:
 		level = statusWarn
 	}
-	if msg.res.Stopped != 0 {
+	switch {
+	case run.stoppedSeq != 0:
 		hint := "check the target before retrying"
-		if counts[bus.CleanupPending] > 0 {
+		if run.counts[bus.CleanupPending] > 0 {
 			hint = "press c on it to finish cleanup"
 		}
-		text += fmt.Sprintf(" — stopped at seq %d: %s", msg.res.Stopped, hint)
+		text += fmt.Sprintf(" — stopped at seq %d: %s", run.stoppedSeq, hint)
+	case run.chunkErr != nil:
+		text += " — stopped on error: " + shortErr(run.chunkErr)
+	case run.stopAfterChunk && unstarted > 0:
+		text += fmt.Sprintf(" — stopped after chunk %d/%d; remaining items stay picked", run.chunkIdx+1, len(run.chunks))
+	case quitRequested && unstarted > 0:
+		text += fmt.Sprintf(" — stopped after chunk %d/%d (quit requested)", run.chunkIdx+1, len(run.chunks))
 	}
-	if n := len(msg.res.AbandonErrors); n > 0 {
-		text += fmt.Sprintf(" (%d abandon error%s, see log)", n, plural(n))
+	if run.abandonErrors > 0 {
+		text += fmt.Sprintf(" (%d abandon error%s, see log)", run.abandonErrors, plural(run.abandonErrors))
 		level = max(level, statusWarn)
 	}
 	return statusLine{text: text, level: level}
 }
 
-// batchFailed reports whether a bulk resubmit left a message short of its
-// end state, for the exit code after a deferred quit.
-func batchFailed(msg batchDoneMsg) bool {
-	if msg.err != nil {
+func batchRunFailed(run batchRunState) bool {
+	if run.chunkErr != nil || run.skipped > 0 {
 		return true
 	}
-	for _, ir := range msg.res.Items {
-		if ir.Skipped != "" {
-			return true
-		}
-		switch ir.Outcome {
-		case bus.SendFailed, bus.SendUncertain, bus.CleanupPending, bus.LockLost:
+	for _, o := range []bus.Outcome{bus.SendFailed, bus.SendUncertain, bus.CleanupPending, bus.LockLost} {
+		if run.counts[o] > 0 {
 			return true
 		}
 	}
@@ -466,48 +635,30 @@ func (m Model) batchBlocks(b *confirmBuilder) (title string, footer []seg) {
 	c := m.confirm
 	p := c.batchPlan
 	n := len(c.batch.Items)
+	chunks := chunkCount(n, bus.MaxBatch)
 	title = fmt.Sprintf("Resubmit %d message%s", n, plural(n))
 	b.field("Source", p.Source, statusInfo, false)
 	b.field("Target", fmt.Sprintf("%s %s", p.Target.Kind, p.Target.Name), statusInfo, false)
-	plan := map[int64]bus.BatchPlanItem{}
-	for _, it := range p.Items {
-		plan[it.SequenceNumber] = it
+	if chunks > 1 {
+		b.field("Chunks", fmt.Sprintf("%d chunks of up to %d", chunks, bus.MaxBatch), statusInfo, false)
 	}
-	var lines []string
-	for _, it := range c.batch.Items {
-		msg := plan[it.SequenceNumber].Message
-		line := fmt.Sprintf("seq %d  %s  %s", it.SequenceNumber, msg.MessageID, orDash(msg.DeadLetterReason))
-		if e := it.Edits.Count(); e > 0 {
-			line += fmt.Sprintf("  (%d edit%s)", e, plural(e))
-		}
-		lines = append(lines, line)
+	readyMsgs, lines := batchConfirmMessages(c.batch.Items, p.Items)
+	if n > confirmPreviewLimit {
+		b.field("Reasons", reasonSummary(readyMsgs), statusInfo, false)
 	}
-	b.list("Messages", lines)
-	var skipped []string
-	for _, it := range p.Items {
-		switch {
-		case !it.Found:
-			skipped = append(skipped, fmt.Sprintf("seq %d already gone", it.SequenceNumber))
-		case it.Refused != "":
-			skipped = append(skipped, fmt.Sprintf("seq %d %s", it.SequenceNumber, it.Refused))
-		}
-	}
-	if len(skipped) > 0 {
+	b.cappedList("Messages", lines, confirmPreviewLimit)
+	if skipped := batchSkippedLines(p.Items); len(skipped) > 0 {
 		b.listStyled("Skipped", skipped, statusWarn)
 	}
 	b.field("Markers", "removed: "+strings.Join(p.MarkersRemoved, ", "), statusInfo, true)
-	if c.newID {
-		b.field("MessageId", "a new one for each copy", statusInfo, false)
-	} else {
-		level := statusInfo
-		if p.DuplicateDetection {
-			level = statusWarn
-		}
-		b.field("MessageId", "kept (each copy keeps its original)", level, false)
-	}
+	batchMessageIDField(b, c, p)
 	b.field("Scan", p.ScanCost, statusInfo, true)
 	b.gap()
-	b.note("one by one after one scan; stops at the first SendUncertain or CleanupPending, and the rest are not sent", statusInfo)
+	if chunks > 1 {
+		b.note(fmt.Sprintf("runs in %d sequential chunks of up to %d; stops at the first SendUncertain or CleanupPending, or on esc between chunks", chunks, bus.MaxBatch), statusInfo)
+	} else {
+		b.note("one by one after one scan; stops at the first SendUncertain or CleanupPending, and the rest are not sent", statusInfo)
+	}
 	for _, w := range p.Warnings {
 		b.note(w, statusWarn)
 	}
@@ -518,4 +669,48 @@ func (m Model) batchBlocks(b *confirmBuilder) (title string, footer []seg) {
 	footer = []seg{{"y", stKey}, {fmt.Sprintf(" resubmit %d  ", n), stDim}, {"n", stKey}, {" cancel", stDim},
 		{"  ", stDim}, {"m", stKey}, {" " + keep, stDim}}
 	return title, footer
+}
+
+func batchConfirmMessages(items []bus.BatchItem, planItems []bus.BatchPlanItem) ([]bus.Message, []string) {
+	plan := make(map[int64]bus.BatchPlanItem, len(planItems))
+	for _, it := range planItems {
+		plan[it.SequenceNumber] = it
+	}
+	msgs := make([]bus.Message, 0, len(items))
+	lines := make([]string, 0, len(items))
+	for _, it := range items {
+		msg := plan[it.SequenceNumber].Message
+		msgs = append(msgs, msg)
+		line := fmt.Sprintf("seq %d  %s  %s", it.SequenceNumber, msg.MessageID, orDash(msg.DeadLetterReason))
+		if e := it.Edits.Count(); e > 0 {
+			line += fmt.Sprintf("  (%d edit%s)", e, plural(e))
+		}
+		lines = append(lines, line)
+	}
+	return msgs, lines
+}
+
+func batchSkippedLines(planItems []bus.BatchPlanItem) []string {
+	var skipped []string
+	for _, it := range planItems {
+		switch {
+		case !it.Found:
+			skipped = append(skipped, fmt.Sprintf("seq %d already gone", it.SequenceNumber))
+		case it.Refused != "":
+			skipped = append(skipped, fmt.Sprintf("seq %d %s", it.SequenceNumber, it.Refused))
+		}
+	}
+	return skipped
+}
+
+func batchMessageIDField(b *confirmBuilder, c confirmState, p bus.BatchPlan) {
+	if c.newID {
+		b.field("MessageId", "a new one for each copy", statusInfo, false)
+		return
+	}
+	level := statusInfo
+	if p.DuplicateDetection {
+		level = statusWarn
+	}
+	b.field("MessageId", "kept (each copy keeps its original)", level, false)
 }

@@ -61,6 +61,7 @@ type confirmState struct {
 type busyState struct {
 	text    string
 	changes bool
+	footer  string // optional override; empty uses default footer text
 }
 
 // statusLevel colours the status bar text.
@@ -385,9 +386,9 @@ func (m Model) execute(c confirmState) (Model, tea.Cmd) {
 		if c.newID {
 			req.MessageID = bus.MessageIDNew
 		}
-		m.busy = busyState{fmt.Sprintf("resubmitting %s seq %d → %s %s", src, req.SequenceNumber, c.plan.Target.Kind, c.plan.Target.Name), true}
+		m.busy = busyState{text: fmt.Sprintf("resubmitting %s seq %d → %s %s", src, req.SequenceNumber, c.plan.Target.Kind, c.plan.Target.Name), changes: true}
 	} else {
-		m.busy = busyState{fmt.Sprintf("finishing cleanup of %s seq %d", src, req.SequenceNumber), true}
+		m.busy = busyState{text: fmt.Sprintf("finishing cleanup of %s seq %d", src, req.SequenceNumber), changes: true}
 	}
 	m.stack.Push(CtxBusy)
 	be, timeout := m.be, m.repairTimeout()
@@ -764,6 +765,22 @@ func (b *confirmBuilder) list(label string, values []string) {
 	b.listStyled(label, values, statusInfo)
 }
 
+// cappedList adds a list block capped at limit rows plus a "… and N more"
+// summary line when len(values) > limit. If fitBlocks cuts the block further
+// on a short terminal, the hidden count includes the already-capped rows.
+func (b *confirmBuilder) cappedList(label string, values []string, limit int) {
+	if len(values) <= limit {
+		b.list(label, values)
+		return
+	}
+	extra := len(values) - limit
+	b.list(label, values[:limit])
+	blk := &b.blocks[len(b.blocks)-1]
+	summary := row([]seg{{" " + fitPlain("", confirmLabelW), stDim}, {fmt.Sprintf("… and %d more", extra), stDim}}, b.inner, false)
+	blk.lines = append(blk.lines, summary)
+	blk.more = func(hidden int) string { return b.more(hidden - 1 + extra) }
+}
+
 // listStyled adds a collapsible list block styled with level.
 func (b *confirmBuilder) listStyled(label string, values []string, level statusLevel) {
 	st := levelStyle(level)
@@ -984,11 +1001,14 @@ func scrollConfirmFooter(footer []seg, gated bool, maxW int) []seg {
 
 func (m Model) overlayBusy(screen string) string {
 	text := m.busy.text + "…"
-	footer := "peek only, nothing locked"
-	if m.busy.changes {
-		footer = "locks are released before this returns"
+	footer := m.busy.footer
+	if footer == "" {
+		footer = "peek only, nothing locked"
+		if m.busy.changes {
+			footer = "locks are released before this returns"
+		}
 	}
-	w := m.popupW(max(44, len([]rune(text))+8))
+	w := m.popupW(max(44, len([]rune(text))+8, len([]rune(footer))+6))
 	inner := w - 2
 	lines := []string{
 		hBorder(w, "┌", "┐", []seg{{"Working", stTitleFocus}}, stBorderFocus),

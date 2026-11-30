@@ -234,6 +234,8 @@ type Model struct {
 	keepIndex    int
 	keepLoaded   int
 	hasKeepIndex bool
+	// loadAll is true while L is sequentially peeking pages up to loadAllCap.
+	loadAll bool
 
 	jump   jumpState   // the : popup (CtxJump)
 	search searchState // the main pane search (/ on the main pane)
@@ -259,9 +261,11 @@ type Model struct {
 	edit    editState    // the open edit popup (CtxEdit)
 	// pending holds the Pending Edits per DLQ message, in memory only.
 	// Copied on write. editRev numbers the edits (pending.rev).
-	pending map[markKey]pending
-	editRev int
-	busy    busyState // the busy popup (CtxBusy)
+	pending   map[markKey]pending
+	editRev   int
+	busy      busyState      // the busy popup (CtxBusy)
+	batchRun  batchRunState  // active single/multi-chunk bulk resubmit
+	deleteRun deleteRunState // active single/multi-chunk bulk delete
 	// quitAfterCall is the quit (tea.Quit or tea.Interrupt) a signal asked
 	// for during a state-changing call; run once the outcome is in.
 	quitAfterCall tea.Cmd
@@ -375,6 +379,7 @@ func (m *Model) resetMessages() {
 	m.msgCols = msgCols{}
 	m.hasAfterPage = false
 	m.hasKeepIndex = false
+	m.loadAll = false
 	m.clearLines()
 }
 
@@ -425,13 +430,17 @@ func (m *Model) loadMore() tea.Cmd {
 }
 
 func (m *Model) peekFrom(ns bus.Namespace, ent bus.Entity, sub bus.SubQueue, from int64) tea.Cmd {
+	return m.peekPage(ns, ent, sub, from, bus.PageSize)
+}
+
+func (m *Model) peekPage(ns bus.Namespace, ent bus.Entity, sub bus.SubQueue, from int64, maxItems int) tea.Cmd {
 	ctx, cancel, req := m.messages.begin(m.opts.CallTimeout)
 	be := m.be
 	return func() tea.Msg {
 		defer cancel()
 		items, err := call(func() ([]bus.Message, error) {
 			return be.Peek(ctx, bus.PeekRequest{
-				Namespace: ns, Entity: ent, SubQueue: sub, FromSequence: from, Max: bus.PageSize,
+				Namespace: ns, Entity: ent, SubQueue: sub, FromSequence: from, Max: maxItems,
 			})
 		})
 		return messagesLoadedMsg{req: req, ns: ns, ent: ent, sub: sub, from: from, items: items, err: err}
@@ -506,17 +515,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo // bu
 		m, cmd = m.batchPlanDone(msg)
 
 	case batchDoneMsg:
-		start := len(m.log)
 		m, cmd = m.batchDone(msg)
-		cmd = m.finishCall(cmd, batchFailed(msg), start)
 
 	case deletePlanDoneMsg:
 		m, cmd = m.deletePlanDone(msg)
 
 	case deleteDoneMsg:
-		start := len(m.log)
 		m, cmd = m.deleteDone(msg)
-		cmd = m.finishCall(cmd, deleteFailed(msg), start)
 
 	case recentSavedMsg:
 		if msg.err != nil {
@@ -528,7 +533,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo // bu
 
 	case deferredQuitMsg:
 		m.quitAfterCall = msg.quit
-		m.setStatus(statusWarn, "quit after the call finishes")
+		if m.inMultiChunk() {
+			m.setStatus(statusWarn, "quit after the current chunk finishes")
+		} else {
+			m.setStatus(statusWarn, "quit after the call finishes")
+		}
 
 	case editorDoneMsg:
 		m = m.editorDone(msg)
@@ -610,6 +619,7 @@ func (m Model) messagesLoaded(msg messagesLoadedMsg) (Model, tea.Cmd) {
 			m.logf(true, "%s", errText("peek "+label, msg.err))
 		}
 		m.hasAfterPage, m.hasKeepIndex = false, false
+		m.failLoadAll(msg.err)
 		return m, nil
 	}
 	m.messages.more = len(msg.items) > 0
@@ -627,6 +637,10 @@ func (m Model) nextPageLoaded(msg messagesLoadedMsg, label string) (Model, tea.C
 	m.messages.setAll(append(m.messages.all, msg.items...), m.messageText)
 	m.msgCols = m.msgCols.add(msg.items)
 	m.logf(false, "peek %s from %d → %d", label, msg.from, len(msg.items))
+	if m.loadAll {
+		cmd := m.nextLoadAllPage(label)
+		return m, cmd
+	}
 	if m.hasKeepIndex {
 		cmd := m.keepIndexOrLoad()
 		return m, cmd
@@ -650,6 +664,13 @@ func (m Model) firstPageLoaded(msg messagesLoadedMsg, label string) (Model, tea.
 	// page no longer applies.
 	m.hasAfterPage = false
 	m.logf(false, "peek %s → %d", label, len(msg.items))
+	if m.loadAll {
+		m.messages.offset = 0
+		m.messages.move(0)
+		m.resetMain()
+		cmd := m.nextLoadAllPage(label)
+		return m, cmd
+	}
 	if m.hasKeepIndex {
 		cmd := m.keepIndexOrLoad()
 		return m, cmd
@@ -667,10 +688,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	}
 	switch m.stack.Top() {
 	case CtxBusy:
-		// A call is running. Keys wait; a Repair or Finish Cleanup must
-		// finish even on ctrl-c, so its outcome (CleanupPending included)
-		// is never lost.
-		return m, nil
+		// A call is running. Single calls ignore keys; multi-chunk runs accept
+		// esc (stop after current chunk) and deferred quit (q / ctrl-c).
+		return m.handleBusyKey(msg)
 	case CtxConfirm:
 		return m.handleConfirmKey(msg)
 	}
@@ -791,7 +811,10 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg, quitAsked bool) (Model, tea.C
 		m.tab = (m.tab + 1) % tabCount
 		m.resetMain()
 	case key.Matches(msg, keys.Back):
-		if cur == CtxMessages && m.picks.ranging {
+		if m.loadAll {
+			m.cancelLoadAll()
+			m.setStatus(statusInfo, "load all canceled (%d loaded)", len(m.messages.all))
+		} else if cur == CtxMessages && m.picks.ranging {
 			m.picks.ranging = false
 			m.setStatus(statusInfo, "range canceled")
 		} else if cur == CtxMessages && len(m.pickedSeqs()) > 0 {
@@ -840,6 +863,8 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg, quitAsked bool) (Model, tea.C
 			cmd := m.peek(*m.openNS, *m.openEntity, m.subQueue)
 			return m, cmd
 		}
+	case cur == CtxMessages && key.Matches(msg, keys.LoadAll):
+		return m.startLoadAll()
 	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.Resubmit) && len(m.pickedSeqs()) > 0:
 		return m.startBatch()
 	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.Resubmit):

@@ -6,9 +6,10 @@ import (
 )
 
 // MaxDeleteBatch is the most messages one DLQ Delete call removes. Kept
-// separate from MaxBatch so namespace measurement can tune delete and
-// resubmit chunk sizes independently.
-const MaxDeleteBatch = 25
+// separate from MaxBatch and sized from real Azure Service Bus measurements
+// in docs/spike-bulk-sizing.md (75 settles in ~6.0s with ~14.0s headroom
+// before LockMargin on a 30s lock, matching MaxBatch's safety margin).
+const MaxDeleteBatch = 75
 
 // DeleteItem is one message of a DLQ Delete.
 type DeleteItem struct {

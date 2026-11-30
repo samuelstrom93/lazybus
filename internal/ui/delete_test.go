@@ -233,22 +233,24 @@ func TestDeleteRefusals(t *testing.T) {
 	})
 
 	t.Run("exact and over MaxDeleteBatch", func(t *testing.T) {
-		be := fake.New()
+		be := fake.New(fake.WithDeadLetters("sb-prod-weu", "orders", bus.MaxDeleteBatch+5))
 		m, _ := deleteTestOrders(t, be, nil)
-		m = keysIn(t, m, "v")
+		m = keysIn(t, m, "L", "v")
 		for range bus.MaxDeleteBatch - 1 {
 			m = keysIn(t, m, "j")
 		}
-		// Exact MaxDeleteBatch (25) is allowed and opens confirm.
+		// Exact MaxDeleteBatch (75) opens single-chunk confirm.
 		atCap := keysIn(t, m, "D")
 		if atCap.stack.Top() != CtxConfirm || len(atCap.confirm.del.Items) != bus.MaxDeleteBatch {
 			t.Fatalf("exact cap: top %v items %d, want CtxConfirm with %d", atCap.stack.Top(), len(atCap.confirm.del.Items), bus.MaxDeleteBatch)
 		}
-		// One more (26) is refused.
-		m = keysIn(t, m, "j", "D")
-		want := fmt.Sprintf("%d picked: one delete removes at most %d", bus.MaxDeleteBatch+1, bus.MaxDeleteBatch)
-		if !m.stack.AtRoot() || m.status.level != statusWarn || m.status.text != want || len(be.Events()) != 0 {
-			t.Fatalf("over cap: top %v status %q level %v events %v", m.stack.Top(), m.status.text, m.status.level, be.Events())
+		// Over MaxDeleteBatch (76) is now allowed and opens multi-chunk confirm.
+		overCap := keysIn(t, m, "j", "D")
+		if overCap.stack.Top() != CtxConfirm || len(overCap.confirm.del.Items) != bus.MaxDeleteBatch+1 {
+			t.Fatalf("over cap: top %v items %d, want CtxConfirm with %d", overCap.stack.Top(), len(overCap.confirm.del.Items), bus.MaxDeleteBatch+1)
+		}
+		if text := stripBoxes(overCap.View().Content); !strings.Contains(text, "2 chunks of up to 75") {
+			t.Fatalf("over cap confirm lacks chunk note:\n%s", screenText(overCap))
 		}
 	})
 
