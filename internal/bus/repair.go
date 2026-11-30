@@ -276,6 +276,7 @@ type Backend interface {
 	Browser
 	Repairer
 	BatchRepairer
+	BatchDeleter
 }
 
 // --- driver ------------------------------------------------------------------

@@ -500,10 +500,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo // bu
 	case repairDoneMsg:
 		start := len(m.log)
 		m, cmd = m.repairDone(msg)
-		if m.quitAfterCall != nil {
-			m.exit = m.exitReport(repairFailed(msg), start)
-			cmd = m.quitAfterCall
-		}
+		cmd = m.finishCall(cmd, repairFailed(msg), start)
 
 	case batchPlanDoneMsg:
 		m, cmd = m.batchPlanDone(msg)
@@ -511,10 +508,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo // bu
 	case batchDoneMsg:
 		start := len(m.log)
 		m, cmd = m.batchDone(msg)
-		if m.quitAfterCall != nil {
-			m.exit = m.exitReport(batchFailed(msg), start)
-			cmd = m.quitAfterCall
-		}
+		cmd = m.finishCall(cmd, batchFailed(msg), start)
+
+	case deletePlanDoneMsg:
+		m, cmd = m.deletePlanDone(msg)
+
+	case deleteDoneMsg:
+		start := len(m.log)
+		m, cmd = m.deleteDone(msg)
+		cmd = m.finishCall(cmd, deleteFailed(msg), start)
 
 	case recentSavedMsg:
 		if msg.err != nil {
@@ -850,6 +852,8 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg, quitAsked bool) (Model, tea.C
 		return m.pickSameReason()
 	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.FinishCleanup):
 		return m.startRepair(confirmCleanup)
+	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.Delete):
+		return m.startDelete()
 	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.Export):
 		return m.startExport()
 	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.Discard):

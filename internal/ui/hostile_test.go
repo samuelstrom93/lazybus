@@ -16,6 +16,7 @@ import (
 type hostileBackend struct {
 	bus.Repairer
 	bus.BatchRepairer
+	bus.BatchDeleter
 }
 
 func (hostileBackend) Namespaces(context.Context) ([]bus.Namespace, error) {

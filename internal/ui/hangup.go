@@ -86,6 +86,16 @@ func (m Model) exitReport(failed bool, start int) exitReport {
 	return exitReport{b.String(), failed}
 }
 
+// finishCall turns a deferred quit (Filter) into the next command with an
+// exitReport once a state-changing call finishes.
+func (m *Model) finishCall(cmd tea.Cmd, failed bool, logStart int) tea.Cmd {
+	if m.quitAfterCall != nil {
+		m.exit = m.exitReport(failed, logStart)
+		return m.quitAfterCall
+	}
+	return cmd
+}
+
 // repairFailed reports whether msg's message did not reach its end state.
 func repairFailed(msg repairDoneMsg) bool {
 	switch msg.res.Outcome {
@@ -95,17 +105,35 @@ func repairFailed(msg repairDoneMsg) bool {
 	return msg.err != nil
 }
 
+// deleteFailed reports whether a DLQ Delete left any message short of its
+// end state, for the exit code after a deferred quit.
+func deleteFailed(msg deleteDoneMsg) bool {
+	if msg.backupErr != nil || msg.err != nil {
+		return true
+	}
+	for _, ir := range msg.res.Items {
+		if ir.Skipped != "" {
+			return true
+		}
+		switch ir.Outcome {
+		case bus.CompleteFailed, bus.LockLost:
+			return true
+		}
+	}
+	return false
+}
+
 // ExitReport is the outcome of the state-changing call a signal's quit
 // waited for (Filter), to print once the terminal is restored; failed
 // when the message did not reach its end state (SendFailed,
-// SendUncertain, CleanupPending, LockLost, or an error). Empty text when
-// no quit was deferred.
+// SendUncertain, CleanupPending, CompleteFailed, LockLost, Skipped, or
+// an error). Empty text when no quit was deferred.
 func (m Model) ExitReport() (text string, failed bool) {
 	return m.exit.text, m.exit.failed
 }
 
 // callRunning reports whether a state-changing call (Repair, Finish
-// Cleanup) is running.
+// Cleanup, Delete) is running.
 func (m Model) callRunning() bool {
 	return m.stack.Top() == CtxBusy && m.busy.changes
 }

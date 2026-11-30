@@ -39,16 +39,22 @@ func (m Model) startExport() (Model, tea.Cmd) {
 		Now:       m.opts.Now(),
 	}
 	return m, func() tea.Msg {
-		if req.Dir == "" {
-			dir, err := export.DefaultDir(os.Getenv)
-			if err != nil {
-				return exportDoneMsg{err: err}
-			}
-			req.Dir = dir
-		}
-		res, err := export.Write(req)
+		res, err := writeExport(req)
 		return exportDoneMsg{res: res, err: err}
 	}
+}
+
+// writeExport resolves the default export directory when req.Dir is empty and
+// writes the JSONL file. Shared by manual export (w) and pre-delete backup (D).
+func writeExport(req export.Request) (export.Result, error) {
+	if req.Dir == "" {
+		dir, err := export.DefaultDir(os.Getenv)
+		if err != nil {
+			return export.Result{}, err
+		}
+		req.Dir = dir
+	}
+	return export.Write(req)
 }
 
 // exportMessages returns the original peeked messages to export: picked rows

@@ -27,6 +27,7 @@ const (
 	confirmCleanup
 	confirmDiscard // x: discard the Pending Edits of a message (local)
 	confirmBatch   // r with picked rows: resubmit them all
+	confirmDelete  // D: permanently delete selected DLQ row(s) after backup
 )
 
 // confirmState is the open confirm popup.
@@ -44,6 +45,12 @@ type confirmState struct {
 	// that will go, and the pre-check of every picked one.
 	batch     bus.BatchRequest
 	batchPlan bus.BatchPlan
+	// del, delPlan and delMsgs are the DLQ Delete (confirmDelete): the found
+	// items to delete, the pre-check plan, and the original broker messages
+	// written to the mandatory .jsonl backup before deleting.
+	del     bus.DeleteRequest
+	delPlan bus.DeletePlan
+	delMsgs []bus.Message
 	// scroll is the first visible row when mandatory confirm content exceeds
 	// the popup height; y is gated until the bottom is visible.
 	scroll int
@@ -115,6 +122,8 @@ func (k confirmKind) key() string {
 		return "c"
 	case confirmDiscard:
 		return "x"
+	case confirmDelete:
+		return "D"
 	}
 	return "r"
 }
@@ -346,6 +355,8 @@ func (m Model) runConfirm(c confirmState) (Model, tea.Cmd) {
 		return m, nil
 	case confirmBatch:
 		return m.executeBatch(c)
+	case confirmDelete:
+		return m.executeDelete(c)
 	default:
 		return m.execute(c)
 	}
@@ -357,6 +368,8 @@ func (m *Model) confirmCanceled(c confirmState) {
 		m.setStatus(statusInfo, "discard canceled; Pending Edits kept")
 	case confirmBatch:
 		m.setStatus(statusInfo, "%s canceled before execution", batchOp(c.batch))
+	case confirmDelete:
+		m.setStatus(statusInfo, "%s canceled before execution", deleteOp(c.del))
 	default:
 		m.setStatus(statusInfo, "%s canceled before execution", c.kind.op(c.req))
 	}
@@ -681,6 +694,8 @@ func (m Model) confirmBlocks(inner int) (title string, blocks []confirmBlock, fo
 	switch m.confirm.kind {
 	case confirmBatch:
 		title, footer = m.batchBlocks(b)
+	case confirmDelete:
+		title, footer = m.deleteBlocks(b)
 	case confirmDiscard:
 		title, footer = m.discardBlocks(b)
 	case confirmCleanup:

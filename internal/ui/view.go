@@ -1200,6 +1200,7 @@ func (m Model) barFlags() optionFlags {
 	canOperate := m.openNS != nil && m.openEntity != nil && (hasMsg || hasPicks)
 	f.pick = canOperate
 	f.export = canOperate
+	f.del = dlqWrite && canOperate
 	f.repair = dlqWrite
 	if hasMsg && m.subQueue == bus.DeadLetter {
 		mark, marked := m.markOf(msg.SequenceNumber)
@@ -1239,7 +1240,7 @@ func (m Model) hasEligibleBatch() bool {
 // tab navigation last.
 var optionsDropOrder = []key.Help{
 	keys.Pick.Help(), keys.Jump.Help(), keys.Filter.Help(), keys.Search.Help(),
-	keys.Export.Help(), keys.AddPropMsg.Help(), keys.EditBody.Help(),
+	keys.AddPropMsg.Help(), keys.Export.Help(), keys.Delete.Help(), keys.EditBody.Help(),
 	keys.FocusMainOp.Help(), keys.SubQueue.Help(), tabsHint.Help(),
 }
 

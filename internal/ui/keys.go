@@ -37,6 +37,7 @@ type keyMap struct {
 	SubQueue      key.Binding // Messages: tab
 	Resubmit      key.Binding // Messages, Main: r
 	FinishCleanup key.Binding // Messages, Main: c
+	Delete        key.Binding // Messages, Main: D
 	Export        key.Binding // Messages, Main: w
 	Sort          key.Binding // Entities: s
 	Pick          key.Binding // Messages: space
@@ -114,6 +115,7 @@ var keys = keyMap{
 
 	Resubmit:      key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "resubmit")),
 	FinishCleanup: key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "finish cleanup")),
+	Delete:        key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "delete")),
 	Export:        key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "export")),
 	Sort:          key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "sort path / DLQ")),
 	Pick:          key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "pick")),
@@ -167,9 +169,9 @@ func contextBindings(c ContextID) []key.Binding {
 		return []key.Binding{keys.Open, keys.Sort}
 	case CtxMessages:
 		return []key.Binding{keys.FocusMainOp, keys.SubQueue, keys.Resubmit, keys.FinishCleanup,
-			keys.Export, keys.AddPropMsg, keys.EditBody, keys.Discard, keys.Pick, keys.PickRange, keys.PickReason}
+			keys.Delete, keys.Export, keys.AddPropMsg, keys.EditBody, keys.Discard, keys.Pick, keys.PickRange, keys.PickReason}
 	case CtxMain:
-		return []key.Binding{keys.Back, keys.Resubmit, keys.FinishCleanup, keys.Export,
+		return []key.Binding{keys.Back, keys.Resubmit, keys.FinishCleanup, keys.Delete, keys.Export,
 			keys.EditBody, keys.EditProp, keys.AddProp, keys.RemoveProp, keys.EditField, keys.Discard,
 			keys.Search, keys.NextMatch, keys.PrevMatch}
 	case CtxHelp:
@@ -207,6 +209,7 @@ func globalBindings() []key.Binding {
 // optionFlags say which context keys apply to the selected message.
 type optionFlags struct {
 	repair  bool    // r: DLQ tab, not --read-only, and allowed for the selected row / picks
+	del     bool    // D: DLQ tab, not --read-only, entity open with a message or picks
 	pick    bool    // space: entity open with a message or picks (DLQ or Active, including --read-only)
 	export  bool    // w: entity open with a message or picks (DLQ or Active, including --read-only)
 	cleanup bool    // c: a CleanupPending row, not --read-only
@@ -234,6 +237,10 @@ func optionsBindings(c ContextID, f optionFlags) []key.Binding { //nolint:gocogn
 			continue // in the ? menu; the bar has room for space only
 		case keys.Resubmit.Help():
 			if !f.repair {
+				continue
+			}
+		case keys.Delete.Help():
+			if !f.del {
 				continue
 			}
 		case keys.Pick.Help():
