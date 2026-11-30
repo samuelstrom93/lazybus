@@ -17,10 +17,10 @@ That is **DLQ Repair** (see `GLOSSARY.md`). Everything in v0.1 serves it or the 
 
 ## 2. Principles (non-negotiable)
 
-- **Never hold a lock outside one operation.** Browsing is peek only. A lock exists only inside a DLQ Repair call and is released (complete/abandon) before the call returns. See ADR 0002.
+- **Never hold a lock outside one operation.** Browsing is peek only. A lock exists only inside a DLQ Repair or DLQ Delete call (never `ReceiveAndDelete`) and is released (complete/abandon) before the call returns. See ADR 0002.
 - **Peek is real peek.** Never emulate peek with peek-lock + abandon (it locks the message, and on an active queue it bumps `DeliveryCount`).
-- **Destructive = confirm.** Every action that changes broker state opens a confirm popup that defaults to cancel: only `y` confirms. While a state-changing call runs, ctrl-c waits. SIGHUP is held and re-sent after the call. SIGTERM (and SIGINT when the input is not a terminal) reaches Bubble Tea's own handler as a quit; a message filter defers that quit until the outcome is logged, and the status line says "quit after the call finishes". Further SIGTERM/SIGINT during the call are held and dropped (Bubble Tea's handler stops after one). After a deferred quit, lazybus prints the call's status line and log lines to stderr once the terminal is restored, and exits 1 when the outcome is SendFailed, SendUncertain, CleanupPending or LockLost (0 for Resubmitted, Cleaned, NotFound). SendUncertain and CleanupPending marks live in memory only, so `q` with marks open warns and quits on a second `q`, and on orderly exit lazybus prints the open marks (outcome, source, seq, target, MessageId) to stderr; they don't change the exit code.
-- **`--read-only`** disables every key that changes broker state (`r`, `c`); the UI shows `READ-ONLY` in the status bar. Pending Edits and `x` stay allowed: they only change memory (S3).
+- **Destructive = confirm.** Every action that changes broker state (`r`, `c`, `D`) opens a confirm popup that defaults to cancel: only `y` confirms. While a state-changing call runs, ctrl-c waits. SIGHUP is held and re-sent after the call. SIGTERM (and SIGINT when the input is not a terminal) reaches Bubble Tea's own handler as a quit; a message filter defers that quit until the outcome is logged, and the status line says "quit after the call finishes". Further SIGTERM/SIGINT during the call are held and dropped (Bubble Tea's handler stops after one). During a multi-chunk bulk run (§6.2–6.3), a deferred quit or signal stops after the current chunk finishes without launching remaining chunks, and builds the exit report across executed chunks. After a deferred quit, lazybus prints the call's status line and log lines to stderr once the terminal is restored, and exits 1 when the outcome is SendFailed, SendUncertain, CleanupPending, CompleteFailed, LockLost, backup failure, or leaves items unattempted (0 for Resubmitted, Cleaned, Deleted, NotFound). SendUncertain and CleanupPending marks live in memory only, so `q` with marks open warns and quits on a second `q`, and on orderly exit lazybus prints the open marks (outcome, source, seq, target, MessageId) to stderr; they don't change the exit code.
+- **`--read-only`** disables every key that changes broker state (`r`, `c`, `D`); the UI shows `READ-ONLY` in the status bar. Picking (`space`, `v`, `A`), Load All (`L`), Export (`w`), Pending Edits and `x` stay allowed: none of them touch broker state.
 - **Transparency.** Every broker call that changes state is written to the command log with entity, sequence number and outcome.
 - **State is visible.** After every action the screen shows the new state and the outcome; nothing happens silently.
 
@@ -63,7 +63,7 @@ Check each dependency's current major version and docs (Context7 / pkg.go.dev) b
 Panel contents:
 1. **Namespaces** — discovered via ARM for the `az` login (all subscriptions the user can read), plus any `--connection-string`/`--emulator` entry. Shows name; subscription in the main pane when focused.
 2. **Entities** — queues and topic subscriptions of the selected namespace (topics themselves hidden; they have no DLQ). Columns: path, active count, DLQ count (`act 120 DLQ 37`; `?` when runtime counts are unavailable, e.g. emulator or no Manage rights; 0 and `?` dimmed). The active column is dropped when the path would get under 12 cells (80×24), or when it would cut a path that fits without it; decided over all rows, so the columns stay aligned. After a repair that may have changed counts, refresh the entity list once for the operation. The `:` jump list shows both counts. Sorted by path; `s` toggles sort by DLQ count (desc).
-3. **Messages** — panel tabs **DLQ │ Active** (`tab` when this panel is focused). Rows: sequence number, enqueued time (local), dead-letter reason (DLQ) or subject (Active), message id. Order = peek order (lowest sequence first; on a partitioned entity peek returns enqueue order across partitions, and paging by last sequence number + 1 still returns each message once — S4). Active tab on a sessionful entity shows "sessionful: active messages need a session lock (not in v0.1)" (plain-receiver peek fails with `amqp:not-allowed`; the DLQ works). Page of 50; the next page loads automatically when the cursor reaches the last row (lazygit commits behaviour).
+3. **Messages** — panel tabs **DLQ │ Active** (`tab` when this panel is focused). Rows: sequence number, enqueued time (local), dead-letter reason (DLQ) or subject (Active), message id. Order = peek order (lowest sequence first; on a partitioned entity peek returns enqueue order across partitions, and paging by last sequence number + 1 still returns each message once — S4). Active tab on a sessionful entity shows "sessionful: active messages need a session lock (not in v0.1)" (plain-receiver peek fails with `amqp:not-allowed`; the DLQ works). Page of 50; the next page loads automatically when the cursor reaches the last row (lazygit commits behaviour), and `L` sequentially peeks up to 1,000 messages on either tab (§6.5).
 
 Main pane tabs:
 - **Body** — pretty-printed JSON when it parses, raw text otherwise; scrollable (viewport). Pending body edit shown with a `(edited)` marker.
@@ -98,26 +98,29 @@ Rule: same letter = analogous action in every context; lowercase = common action
 | | `s` | toggle sort path / DLQ count |
 | Messages | `tab` | toggle DLQ / Active |
 | | `enter` | inspect (focus main pane) |
-| | `r` | resubmit selected DLQ message (DLQ Repair) — confirm popup |
+| | `r` | resubmit selected or picked DLQ message(s) (DLQ Repair, §6 / §6.2) — confirm popup |
+| | `D` | permanently delete selected or picked DLQ message(s) (§6.3) — confirm popup with mandatory `.jsonl` backup |
+| | `w` | export picked message(s) or selected message to `.jsonl` (§6.4) — DLQ, Active, and `--read-only` |
+| | `L` | load all up to 1,000 messages sequentially (50 per page) on DLQ or Active (§6.5) |
 | | `E` | edit body in `$EDITOR` (`$VISUAL`, then `$EDITOR`, then `vi`) |
 | | `e` | add a Property Edit (empty key) |
 | | `x` | discard Pending Edits for this message (confirm if any) |
 | | `c` | Finish Cleanup on a CleanupPending row (§6) — confirm popup |
-| | `space` | pick / unpick the row for a bulk resubmit (§6.2) |
-| | `v` | pick a range from here to the cursor; `v` / `space` keeps it, `esc` cancels |
-| | `A` | pick every loaded row shown (filter applies) with the selected row's DeadLetterReason (again: unpick) |
-| | `esc` | cancel the range, then clear the picks, then clear the filter |
+| | `space` | pick / unpick the row for bulk resubmit, delete, or export (§6.2–6.4); works on DLQ, Active, and `--read-only` |
+| | `v` | pick a range from here to the cursor; `v` / `space` keeps it, `esc` cancels (DLQ, Active, `--read-only`) |
+| | `A` | on DLQ, pick/unpick every visible loaded row (filter applies) with the selected row's DeadLetterReason; on Active, pick/unpick all visible loaded rows |
+| | `esc` | cancel Load All if running, else cancel the range, then clear the picks, then clear the filter |
 | Main pane: Body | `E` | edit body in `$EDITOR` |
 | Main pane: Properties | `e` | edit selected property (popup prefilled) |
 | | `a` | add property |
 | | `d` | mark selected property for removal (toggle) |
 | Main pane: System | `e` | edit Subject / ContentType (only those rows) |
-| Main pane (any tab) | `r` `x` | same as in Messages |
+| Main pane (any tab) | `r` `c` `D` `w` `x` | same as in Messages (`r`, `c`, `D`, `x` DLQ-only; `w` on DLQ and Active) |
 | Popups | `y` | confirm a destructive popup (`enter` does nothing there — §2 defaults to cancel; if mandatory warnings overflow a short screen, scroll keys `j`/`k`/`↑`/`↓`/`G` scroll and `y` waits until the bottom is visible); `enter` confirms non-destructive popups (Property Edit, filter, jump) |
-| | `esc` / `n` | cancel |
+| | `esc` / `n` | cancel (during a multi-chunk bulk run in `CtxBusy`, `esc` requests a graceful stop after the current chunk finishes) |
 | | `tab` | next field |
 
-Edit and resubmit keys only act on the DLQ tab; on Active they show "read-only: Active messages can't be repaired" in the status bar.
+Edit, resubmit, cleanup, and delete keys only act on the DLQ tab; on Active they are refused in the status bar (`r`, `c`, and `D` are also disabled in `--read-only`). Picking (`space`, `v`, `A`), Load All (`L`), and Export (`w`) work on both DLQ and Active tabs and in `--read-only`. Options bar visibility follows the active context and mode (`D delete`, `w export`, `L load all`, and `space pick` hide when no entity/message is open; `r`/`c`/`D`/edit keys hide on Active and in `--read-only`).
 
 Property Edit popup: fields Key, Type (selector: String, Int, Long, Double, Bool, Guid, DateTime — String default for new keys; existing keys keep their type), Value. Validation inline; invalid value keeps the popup open with the error.
 
@@ -155,13 +158,60 @@ Target: the entity the user opened, not `DeadLetterSource` (set only on dead let
 - **No Manage rights:** a credential with Listen + Send can peek and repair but can't read the target (admin API `HTTP 401`). On an unauthorized target read only (any other error still stops the repair) the service continues with the target unknown: exists assumed; duplicate detection assumed **on**, so the default is a new MessageId (`m` still keeps the original) — a kept id the target has seen would be dropped while the original is completed (§2); the confirm popup says "duplicate detection unknown (no Manage rights): new MessageId by default". Subscription count unknown: the zero-subscription guard is skipped (a subscription DLQ's target is the parent topic of that subscription, so it has ≥ 1); the fan-out warning says "an unknown number of subscriptions".
 - **Topic targets:** a topic delivers only to subscriptions whose rules match; if none match, the broker drops the copy and the original would still be completed. The confirm popup says so ("delivered only to subscriptions whose rules match; no match = dropped"). Showing the rules is v0.2.
 
-### 6.2 Bulk resubmit
+### 6.2 Bulk resubmit and multi-chunk execution
 
-`r` with picked rows repairs them in one call (at most 25, `bus.MaxBatch`; more is refused in the UI and the service layer). Picks cover loaded DLQ rows of the open entity only and are cleared when another list or sub-queue opens or a batch ran. A picked SendUncertain or CleanupPending row is refused: it is resolved on its own (`r` / `c`).
-1. Pre-check per message as in step 1 (guard, edit validation); gone ones are NotFound and leave the list, refused ones are listed, logged and skipped. One confirm popup lists every message (seq, MessageId, reason, edit count), target, markers, MessageId (`m` toggles it for the whole batch) and the scan cost.
-2. One receiver, one scan (step 3.1) for all targets, limit K = the highest picked index + one page; the call's time budget is one repair's plus one call timeout per message; non-matches are held and abandoned at once as for one message.
-3. Then, in list order, steps 3.2–3.5 per message with its own Pending Edits. Stop at the first **SendUncertain** or **CleanupPending**: the remaining matches are abandoned and reported "not attempted". NotFound (scan), LockLost and SendFailed don't stop the batch.
-4. Row handling per message as in step 4; the status bar sums up the outcomes (`Resubmit N → target: 2 Resubmitted, 1 SendFailed`, plus "stopped at seq N" with the same hint as for one message) and the log has one line per message.
+`r` with picked rows repairs any number of picked DLQ messages of the open entity after one confirmation, executing automatically in sequential chunks of at most **`bus.MaxBatch = 50`** messages per broker call. Chunk sizes (`MaxBatch = 50` for Resubmit, `MaxDeleteBatch = 75` for Delete, keeping `ScanBatch = 10` and `releaseGrace = 500ms`) were sized from real-namespace measurements on 30 s locks so each chunk retains ~14 s of lock headroom before `LockMargin` (see `docs/spike-bulk-sizing.md`). Picks cover loaded rows of the open entity and sub-queue only and are cleared when another namespace, entity, or sub-queue opens. A picked `SendUncertain` or `CleanupPending` row is refused by bulk resubmit and must be resolved on its own (`r` / `c`).
+
+1. **Pre-check and confirm:**
+   - Small selections (`≤ MaxBatch`, i.e. ≤ 50): run `PlanBatch` (target/entity guards plus per-item peek pre-check). Already-gone rows are `NotFound` and leave the list; refused items (unsupported body/id, invalid edits) are unpicked, listed under `Skipped`, and logged.
+   - Large selections (`> MaxBatch`): run `PlanBatchGuard` once — **zero per-message peeks before confirm**. Confirm items are built from already-loaded rows (filtering locally-known `Unsupported` or invalid `Edits.Validate()` into `Skipped`); each chunk runs its own per-item peek pre-check when executed.
+   - Confirm popup shows source, target, markers, MessageId (`m` toggles it for the whole run), scan cost, and target warnings. Whenever more than 10 messages are selected (both Resubmit and Delete), the confirm popup adds the chunk count (e.g. `3 chunks of up to 50`), a `Reasons` summary grouped by `DeadLetterReason` (descending count, then reason name), and caps the `Messages` preview to the first 10 rows followed by `… and N more`.
+2. **Sequential chunk execution:**
+   - After `y`, chunks run sequentially via chained commands. Each chunk opens one peek-lock receiver, pre-checks its items, runs one by-sequence scan (limit K = highest item index + one page, recomputing every remaining item's `Index` against the current loaded list right before dispatching each chunk since completed rows shift subsequent rows forward), settles matches in list order with their own Pending Edits, and abandons non-matches and leftovers before closing.
+   - While running, `CtxBusy` shows live chunk and item progress (e.g. `resubmitting 120 messages (chunk 2/3 · 50/120 done)`) and hints `esc stops after this chunk`.
+   - **Graceful stop:** pressing `esc` during a multi-chunk run sets a stop-after-chunk flag without interrupting the in-flight chunk; when that chunk finishes, its results are applied, remaining chunks are not started, and the summary is logged. A deferred quit/signal (`q`, `ctrl-c`, `SIGTERM`, `SIGHUP`) similarly stops after the active chunk and writes the `ExitReport` across executed chunks (exiting 1 if any item failed or remained unattempted).
+   - **Stop on error:** a chunk stops at the first `SendUncertain` or `CleanupPending` (abandoning remaining locked matches as "not attempted") and halts any further chunks; a chunk-level broker error also halts remaining chunks. `NotFound` (gone or scan), `LockLost`, and `SendFailed` do not stop the batch.
+3. **Post-run state & pick retention:**
+   - Outcomes and row handling follow step 4 of §6 per message; entity counts refresh once when the run ends if any item changed state.
+   - **Partial-stop pick retention** (both single- and multi-chunk, Resubmit and Delete): items that reached their end state (`Resubmitted`, `Deleted`, `NotFoundGone`) are unpicked and removed; failed or unattempted items (`SendFailed`, `LockLost`, `CompleteFailed`, `NotFoundScan`, `Skipped`, and all items in unstarted chunks) remain picked so the operator can inspect or retry. When every item succeeds, zero picks remain.
+   - Status bar sums up the outcomes across all executed chunks (`Resubmit N → target: …`, plus stop reason when stopped early); the log records one line per message.
+
+### 6.3 DLQ Delete (`D`)
+
+`D` permanently deletes the selected or picked dead-letter message(s) from Messages or the main pane on the DLQ tab (disabled in `--read-only` and refused on Active). Deletion uses peek-lock scan + `Complete` (`bus.BatchDeleter`), never `ReceiveAndDelete` (ADR 0002), and executes in sequential chunks of at most **`bus.MaxDeleteBatch = 75`** messages (`docs/spike-bulk-sizing.md`).
+
+1. **Pre-check and confirm:**
+   - Small selections (`≤ MaxDeleteBatch`, i.e. ≤ 75): run `PlanDelete` (per-item peek pre-check; already-gone rows are dropped immediately as `NotFound` and unpicked).
+   - Large selections (`> MaxDeleteBatch`): run `PlanDeleteGuard` once (sub-queue guard only, zero per-message peeks before confirm; each chunk pre-checks on execution).
+   - Confirm popup shows Source, Count, message list (with chunk count, `DeadLetterReason` summary, and 10-row capped preview when `> 10`), skipped gone rows, mandatory `.jsonl` backup notice, scan cost, permanent-removal warning, and explicit warnings/notes for `Unsupported`, `SendUncertain`, `CleanupPending`, and Pending Edits rows — all of which are allowed to delete (Pending Edits are discarded on delete; `y` confirms, `enter`/`m` are ignored, `n`/`esc` cancel).
+2. **Mandatory upfront `.jsonl` backup:**
+   - Before chunk 1 opens any broker receiver, lazybus writes **one** `.jsonl` backup file containing **all** selected original broker messages (never Pending Edits) via `internal/export` (§6.4).
+   - If writing the backup fails, the entire delete aborts immediately with **zero** broker calls.
+   - The backup file path is logged once and referenced in the final status summary.
+3. **Execution and outcomes:**
+   - Each chunk opens one peek-lock receiver, runs one by-sequence scan (recomputing remaining item indices before each chunk), and calls `Complete` on each matched message in list order without sending anything.
+   - **Deleted**: row, marks, and Pending Edits removed; unpicked; entity counts refresh once at the end of the run.
+   - **NotFound**: `NotFoundGone` removes the row and unpicks; `NotFoundScan` keeps the row and pick. Both allow the chunk and subsequent chunks to continue.
+   - **LockLost / CompleteFailed**: stops the chunk (remaining locked matches abandoned and reported as `Skipped`) and halts subsequent chunks. Failed and unattempted rows stay in the list and stay picked for idempotent retry, with no permanent mark added.
+   - Multi-chunk progress, `esc` stop between chunks, deferred quit/signal handling, and partial-stop pick retention work the same as Bulk Resubmit (§6.2).
+
+### 6.4 Export (`w`)
+
+`w` exports picked messages in list order (committing an active `v` range first), or the message under the cursor when nothing is picked, from Messages or the main pane. It works on **both DLQ and Active** tabs and in **`--read-only`** mode, and never locks or modifies messages on the broker.
+
+- **Original messages only:** export always writes the original peeked broker messages, never Pending Edits.
+- **JSON Lines (`.jsonl`) format (`internal/export`):** one self-contained JSON object per line (`schemaVersion: 1`) carrying `namespace` (`fqdn`, `name`), `entity` (`path`, `kind`), `subQueue`, `exportedAt` (UTC), and `message` (sequence number, enqueued time, `messageId`, `correlationId`, `subject`, `contentType`, `sessionId`, `partitionKey`, `to`, `replyTo`, `replyToSessionId`, `timeToLive`, `deliveryCount`, `deadLetterReason`, `deadLetterErrorDescription`, `deadLetterSource`, optional `unsupported`, typed `properties` as `{key, type, value}`, `body`, and `bodyEncoding` = `"utf8"` for valid UTF-8 or `"base64"` for binary payloads).
+- **Storage & permissions:** files are written atomically (temp file + sync + hard link) into `$XDG_STATE_HOME/lazybus/exports/` (default `~/.local/state/lazybus/exports/`), named `<sanitized-entity>-<UTC-timestamp>.jsonl` (`-1`, `-2`, … on same-second collisions). Directory mode `0700`, file mode `0600`. Export files are never auto-pruned. Count and full file path are shown in the status bar and command log.
+
+### 6.5 Load All (`L`)
+
+`L` on Messages sequentially peeks pages (`bus.PageSize = 50`) on **both DLQ and Active** tabs (and in `--read-only`) up to a cap of **1,000 loaded messages**, stopping early when no more messages remain (`!more`) or on a broker error.
+
+- Applies any active `/` filter live as each page arrives.
+- Shows live loading progress while running (`loading… N / 1000 (esc cancels)`).
+- Pressing `esc` while Load All is running cancels it cleanly, consuming `esc` (without clearing the filter or changing focus) and keeping all pages already loaded.
+- Switching namespace, entity, or sub-queue, or pressing `R`, cancels any in-flight Load All and discards stale page responses.
+- Reaching the 1,000-message cap while more messages exist reports a status notice (`loaded 1000 messages (cap reached)`) and leaves `more = true` so manual scroll-paging at the bottom of the list can still load additional pages past 1,000.
 
 ## 7. Auth and connection
 
@@ -177,14 +227,17 @@ Target: the entity the user opened, not `DeadLetterSource` (set only on dead let
 
 ```
 cmd/lazybus/            main, flags
-internal/bus/           service layer: Discovery, Entities, Peek, Repair (+ guards, outcomes)
+internal/bus/           service layer: Discovery, Entities, Peek, Repair, Delete (+ guards, outcomes)
+internal/bus/azure/     Azure Service Bus SDK adapter
 internal/bus/fake/      in-memory fake implementing the same interfaces (tests + `--demo`)
+internal/export/        JSONL message export & pre-delete backup writer (imports only `internal/bus`)
+internal/recent/        recent entities persistence (`$XDG_STATE_HOME/lazybus/recent.json`)
 internal/ui/            bubbletea root model, context stack, panels, popups, keymap, styles
 internal/ui/testdata/   golden screens
 tools/seed/             emulator seeder (go run ./tools/seed)
 ```
 
-- The UI talks only to interfaces in `internal/bus`; Azure SDK types never leak into `internal/ui`.
+- The UI talks only to interfaces in `internal/bus` (plus `internal/recent` and `internal/export`, enforced by `internal/archtest`); Azure SDK types never leak into `internal/ui`.
 - All broker calls run as `tea.Cmd` and return messages; the UI never blocks. Spinners/“loading…” in panel titles.
 - One **context stack**: side panels, main pane, popups, `?` menu, filter, `:` jump. Top context owns keys; `esc` pops.
 - `--demo` runs against the fake backend with seeded data (lets anyone try it, and powers golden tests).
@@ -213,9 +266,9 @@ Each slice ends green on the gate, with goldens inspected and the gallery sent.
 
 Order: S−1 → S0 → S1a → S2 → S1b → S3 → S4.
 
-## 11. Out of scope for v0.1
+## 11. Out of scope
 
-Send/compose, schedule, import/export, purge, delete, bulk actions other than resubmit (§6.2; no bulk across entities or pages not loaded), sessions-aware receive, receive mode / any held lock, Windows, saved config/keybinding remap (the one file lazybus keeps is the recent entities list, `$XDG_STATE_HOME/lazybus/recent.json`, mode 0600: FQDN, name, auth label and entity path, never a connection string or key; not kept with `--demo`), themes, transactions (Go SDK lacks them; revisit if it adds them or CleanupPending shows up in practice), device-code auth.
+Send/compose, schedule, import, destructive purge (without peek-lock + backup), bulk actions across entities or unloaded pages, sessions-aware receive, receive mode / any held lock, Windows, saved config/keybinding remap (lazybus writes only `$XDG_STATE_HOME/lazybus/recent.json` — mode `0600`, FQDN/name/auth label/entity path only, never a connection string or key, skipped with `--demo` — and explicit/pre-delete exports under `$XDG_STATE_HOME/lazybus/exports/` in mode `0700`/`0600`), themes, transactions (Go SDK lacks them; revisit if it adds them or CleanupPending shows up in practice), device-code auth. Export (`w`), peek-lock DLQ Delete (`D`), Load All (`L`), and multi-chunk bulk execution were added after v0.1 (§6.2–6.5).
 
 ## 12. Open questions — answered from ServiceBusExplorer
 

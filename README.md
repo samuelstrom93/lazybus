@@ -6,7 +6,7 @@ A lazygit-style terminal UI for **Azure Service Bus** dead-letter queues, built 
 
 Why another Service Bus tool: the existing ones are a desktop app (Service Bus Explorer) or the Azure portal, and neither fits a terminal over SSH at 3 a.m. lazybus does one job, **DLQ Repair**: it moves a dead-lettered message back to its queue (or to the parent topic of its subscription), optionally with edited properties or body, without the dead-letter markers, and it never holds a lock on a message outside that one call. Browsing is peek-only.
 
-**Status:** v0.1.1 is released (2026-10-19; [releases](https://github.com/samuelstrom93/lazybus/releases)). See [`CHANGELOG.md`](CHANGELOG.md), [`docs/spec.md`](docs/spec.md) for the design and [`GLOSSARY.md`](GLOSSARY.md) for the vocabulary.
+**Status:** v0.4.0 is released (2026-11-25; [releases](https://github.com/samuelstrom93/lazybus/releases)). See [`CHANGELOG.md`](CHANGELOG.md), [`docs/spec.md`](docs/spec.md) for the design and [`GLOSSARY.md`](GLOSSARY.md) for the vocabulary.
 
 ## Install
 
@@ -47,7 +47,7 @@ In lazybus, press `?` for the keybindings and `q` to quit. In the demo: `2` focu
 | `--emulator-amqp-port <n>` | Emulator AMQP port (default 5672). |
 | `--emulator-admin-port <n>` | Emulator admin HTTP port (default 5300). Also used for a `--connection-string` with `UseDevelopmentEmulator=true`. |
 | `--entity <path>` | Open this entity instead of listing the namespace's entities, which needs Manage rights: a queue name, or `topic/subscription`. Repeatable. Needs exactly one of `--connection-string`, `--namespace` or `--emulator`; skips discovery. |
-| `--read-only` | Disable every state-changing key (`r`, `c`). Edits still work: they only change lazybus's memory. |
+| `--read-only` | Disable every state-changing key (`r`, `c`, `D`). Picking, Load All (`L`), export (`w`), and Pending Edits still work. |
 | `--demo` | Run against built-in demo data. |
 | `--version` | Print the version and exit. |
 | `--help` | Print usage and examples. |
@@ -64,7 +64,7 @@ Entities show their active and dead-letter counts (`act 120 DLQ 37`; the active 
 
 ### Messages
 
-The Messages panel peeks messages, 50 at a time, on two tabs: **DLQ** and **Active** (`tab` switches when Messages is focused). Moving onto the last row loads the next 50. On a partitioned entity messages come in enqueue order across partitions, not by sequence number; paging still returns each message once. The Active tab shows the subject instead of the dead-letter reason and is read-only. On a sessionful entity it says so instead of listing: peeking active messages needs a session lock, which v0.1 does not take; the DLQ tab works. The DLQ of an entity with `ForwardDeadLetteredMessagesTo` can't be peeked (Azure refuses with `amqp:not-allowed`); it is always empty, since its dead letters go to the forward target.
+The Messages panel peeks messages, 50 at a time, on two tabs: **DLQ** and **Active** (`tab` switches when Messages is focused). Moving onto the last row loads the next 50, and `L` sequentially loads up to 1,000 messages on either tab (with live `/` filtering, `esc` to cancel while keeping loaded pages, and manual scroll-paging past the cap). On a partitioned entity messages come in enqueue order across partitions, not by sequence number; paging still returns each message once. The Active tab shows the subject instead of the dead-letter reason and is read-only for broker changes (picking and `w` export still work). On a sessionful entity it says so instead of listing: peeking active messages needs a session lock, which lazybus does not take; the DLQ tab works. The DLQ of an entity with `ForwardDeadLetteredMessagesTo` can't be peeked (Azure refuses with `amqp:not-allowed`); it is always empty, since its dead letters go to the forward target.
 
 Every broker call times out after 30 s (a resubmit and its pre-check, which are several calls each, after 2 min); errors show in the panel and the log.
 
@@ -84,6 +84,7 @@ Every broker call times out after 30 s (a resubmit and its pre-check, which are 
 | `:` | anywhere | Jump to an entity of the open namespace by fuzzy name; `enter` opens its DLQ. |
 | `s` | Entities | Sort by path, or by DLQ count (largest first; `?` counts last). |
 | `R` | the focused panel | Refresh: Namespaces discovers again, Entities lists again (with counts), Messages and the main pane peek again from the start. The cursor keeps its entity, or its message row index (pages load again up to it). |
+| `L` | Messages | Load All: sequentially peek up to 1,000 messages on DLQ or Active (and `--read-only`) with live progress and live `/` filtering; `esc` cancels keeping loaded pages, and manual scroll-paging continues past 1,000. |
 | `y` | main pane tabs, Namespaces | Copy the body (Body tab), the selected property's value (Properties) or field (System); on Namespaces, the FQDN. `j`/`k` move the row cursor on Properties and System when the main pane is focused. |
 | `Y` | anywhere | Copy the selected message's MessageId. |
 | `ctrl-r` | anywhere | Recent entities, newest first. `enter` opens one: its namespace opens in Entities and the entity's DLQ in Messages. It works for a namespace this run can reach (discovered, or given with a flag); a SAS or emulator entry from an earlier run says to start lazybus with `--connection-string` or `--emulator`, since lazybus never stores the connection string. The list (20 entries) is kept in `$XDG_STATE_HOME/lazybus/recent.json` (default `~/.local/state/lazybus/recent.json`, mode 0600) with the FQDN, name, auth label and entity path only; `--demo` keeps nothing. |
@@ -92,27 +93,31 @@ Every broker call times out after 30 s (a resubmit and its pre-check, which are 
 
 The status bar confirms each copy (`copied …`). Copy uses OSC 52, so it reaches your local clipboard over SSH when the terminal supports it. Inside tmux, lazybus runs `tmux load-buffer -w -`, which works with tmux's default settings (tmux 3.2 or newer) and sets the tmux buffer too; if that fails it falls back to an OSC 52 sequence wrapped for tmux passthrough, which needs `set -g allow-passthrough on`. The body is copied as stored (raw bytes, not the pretty-printed view); with a pending body edit, `y` copies the pending body the tab shows.
 
-### Resubmit (DLQ Repair)
+### Resubmit, Delete and Export
 
 | Key | Where | Action |
 |---|---|---|
-| `r` | Messages, main pane (DLQ tab) | Resubmit the selected message: checks it is still there, then opens a confirm popup. |
+| `r` | Messages, main pane (DLQ tab) | Resubmit the selected or picked DLQ message(s): pre-checks, then opens a confirm popup. |
+| `D` | Messages, main pane (DLQ tab) | Permanently delete the selected or picked DLQ message(s) via peek-lock scan + complete, writing a mandatory `.jsonl` backup first. |
+| `w` | Messages, main pane (DLQ & Active) | Export picked message(s) (or the selected message) as `.jsonl` to `$XDG_STATE_HOME/lazybus/exports/` (works in `--read-only`). |
 | `y` | confirm popup | Confirm. Only `y` confirms; `enter` does nothing here. (Outside a popup `y` copies.) |
 | `n` / `esc` | confirm popup | Cancel. When mandatory warnings overflow a short screen, `j`/`k`/`↑`/`↓`/`G` scroll and `y` is enabled once the bottom is visible; every other key is ignored. |
 | `m` | resubmit popup | Toggle the copy's MessageId between the original and a new one. |
 | `c` | Messages, main pane | Finish Cleanup on a CleanupPending row (confirm popup; nothing is sent). |
-| `space` | Messages (DLQ tab) | Pick the row for a bulk resubmit (● in the list), or unpick it. |
-| `v` | Messages (DLQ tab) | Pick a range: the rows from here to the cursor. `v` or `space` again keeps it, `esc` cancels it. |
-| `A` | Messages (DLQ tab) | Pick every loaded row shown (the filter applies) with the selected row's DeadLetterReason, or unpick them all. |
-| `esc` | Messages | Clear the picks. |
+| `space` | Messages (DLQ & Active) | Pick the row for bulk resubmit, delete, or export (● in the list), or unpick it (works in `--read-only`). |
+| `v` | Messages (DLQ & Active) | Pick a range: the rows from here to the cursor. `v` or `space` again keeps it, `esc` cancels it. |
+| `A` | Messages (DLQ & Active) | On DLQ, pick/unpick every visible loaded row (filter applies) with the selected row's DeadLetterReason; on Active, pick/unpick all visible loaded rows. |
+| `esc` | Messages | Cancel Load All if running, else cancel range, clear picks, or clear filter (in that order). |
 
-After a successful resubmit the cursor stays on the same row, which now holds the next message, so `r y r y …` works down the list. `--read-only` disables `r` and `c`. The Active tab is read-only. During resubmit or cleanup, `ctrl-c` waits and SIGHUP is held until the call returns. A deferred SIGTERM reports the outcome on stderr. Exit code 1 includes uncertain sends and unconfirmed completions.
+After a successful resubmit or delete the cursor stays on the same row, which now holds the next message, so `r y r y …` works down the list. `--read-only` disables `r`, `c`, and `D`. The Active tab allows picking and `w` export, but refuses `r`, `c`, `D`, and edit keys. During resubmit, delete, or cleanup, `ctrl-c` waits and SIGHUP is held until the call (or active chunk) returns. A deferred SIGTERM reports the outcome on stderr. Exit code 1 includes failed, uncertain, unconfirmed, or unattempted items.
 
 SendUncertain and CleanupPending live in memory only. After a restart the row looks like any dead-letter message, and another `r` can create a duplicate. So `q` with such rows open warns first (`q` again quits), and on an orderly exit lazybus prints them to stderr: outcome, source and sequence number, target and MessageId. Check the queue or matching subscriptions and consumer records for that MessageId before resubmitting. An empty queue alone cannot establish whether the send was accepted.
 
-### Bulk resubmit
+### Bulk resubmit, delete and export
 
-With picked rows, `r` resubmits all of them (at most 25) in one call: it checks each one is still there (gone ones leave the list), shows one confirm popup with every message, then scans the DLQ once and resubmits each picked message in turn, as for one message. It stops at the first SendUncertain or CleanupPending, since the next ones may hit the same problem, and the rest are not sent; NotFound, LockLost and SendFailed don't stop it. The status bar sums it up (`Resubmit 3 → queue orders: 2 Resubmitted, 1 SendFailed`) and the log has one line per message. Each message keeps its own Pending Edits; `m` sets the MessageId for the whole batch. Picks cover loaded rows only, and a SendUncertain or CleanupPending row must be resolved on its own first.
+- **Multi-chunk bulk (`r` and `D`):** any number of picked DLQ messages run automatically in sequential chunks after one confirmation — up to **50** messages per Resubmit chunk and **75** per Delete chunk, sized from real-namespace lock-headroom measurements ([`docs/spike-bulk-sizing.md`](docs/spike-bulk-sizing.md)). Selections above one chunk use a guard-only pre-check (zero per-message peeks before confirm), show a DeadLetterReason summary and a 10-row capped preview in the confirm popup, display live chunk progress while running, and stop cleanly between chunks on `esc` or a quit signal (`q`, `ctrl-c`, `SIGTERM`, `SIGHUP`). Each message keeps its own Pending Edits on resubmit; `m` sets the MessageId mode for the whole run. On any partial stop, finished rows (`Resubmitted`, `Deleted`, `NotFound` gone) are unpicked while failed or unattempted rows remain picked for retry. Bulk resubmit still refuses picked `SendUncertain` or `CleanupPending` rows (resolve them on their own first); bulk delete allows them with explicit confirm warnings.
+- **Delete (`D`):** uses peek-lock scan + complete on DLQ only (never `ReceiveAndDelete`). Before touching the broker, lazybus writes one mandatory `.jsonl` backup file containing all selected original broker messages (never Pending Edits) and aborts with zero broker calls if backup writing fails. The confirm popup warns explicitly for `Unsupported`, `SendUncertain`, `CleanupPending`, and Pending Edits rows (edits are discarded on delete). Execution stops on the first `CompleteFailed` or `LockLost` and leaves remaining rows picked.
+- **Export (`w`):** writes picked rows in list order (or the selected row) as self-contained JSON Lines (`.jsonl`) records carrying namespace, entity, sub-queue, envelope fields, typed properties, and UTF-8 or base64 bodies to `$XDG_STATE_HOME/lazybus/exports/` (default `~/.local/state/lazybus/exports/`, mode `0700`/`0600`, no automatic pruning). Always exports original peeked broker messages, never Pending Edits.
 
 ### Edit before resubmit
 
@@ -139,9 +144,9 @@ Pending Edits live in memory only: **they are lost when lazybus quits.** A resub
 
 ## Safety model
 
-- **No held locks.** Browsing is peek, which never locks a message and never changes it. lazybus takes locks only inside a resubmit call, and attempts to settle them before closing its receiver. A failed abandon is logged and a lock may remain until expiry.
+- **No held locks.** Browsing and export (`w`) are peek-only, which never locks a message and never changes it. lazybus takes locks only inside a resubmit or delete call (never `ReceiveAndDelete`), and attempts to settle them before closing its receiver. A failed abandon is logged and a lock may remain until expiry.
 - **A resubmit has two steps.** lazybus sends the copy, then completes the original after the send is acknowledged. A lost reply can leave either step unconfirmed.
-- **Read-only mode.** `--read-only` turns off `r` and `c`, the only keys that change broker state.
+- **Read-only mode.** `--read-only` turns off `r`, `c`, and `D`, the only keys that change broker state.
 
 A resubmit runs these steps:
 
@@ -160,6 +165,8 @@ Every outcome is shown in the status bar, and every broker call that changes sta
 | SendFailed | This attempt definitely sent no copy, for example because preparing the message failed. | Kept; `r` retries. |
 | SendUncertain | Acceptance is unknown. The SDK can recover a link and retry internally. Even a final rejection can follow an accepted transfer. lazybus leaves the original uncompleted. | Amber. `r` is allowed after you check the target; the retry reuses the same MessageId. Duplicates are possible when detection is off or its window has expired. |
 | CleanupPending | Send accepted. The completion reply was inconclusive and the original may already be gone. | Red. `r` is blocked; **Finish Cleanup** (`c`) checks for the original and removes it if found. Cleanup sends nothing. |
+| Deleted | DLQ Delete (`D`) completed the original after writing the upfront `.jsonl` backup; nothing was sent. | Removed. |
+| CompleteFailed | DLQ Delete (`D`) failed to complete the message with a broker error other than `LockLost`. | Kept and still picked (no permanent mark); `D` retries. |
 
 A message that Azure auto-forwarded from another entity's dead letters (`ForwardDeadLetteredMessagesTo`) carries `DeadLetterSource`; lazybus still resubmits it to the entity you opened, not to the source.
 

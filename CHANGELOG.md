@@ -4,6 +4,17 @@ All notable changes to lazybus are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- **Export (`w`)**: export picked messages (or the selected message) as JSON Lines (`.jsonl`) from Messages or the main pane on both DLQ and Active tabs, including in `--read-only`. Always writes the original peeked broker messages (never Pending Edits) with self-contained namespace/entity/sub-queue metadata, envelope fields, typed application properties, and UTF-8 or base64 bodies to `$XDG_STATE_HOME/lazybus/exports/` (default `~/.local/state/lazybus/exports/`, directory mode `0700`, file mode `0600`, no automatic pruning).
+- **DLQ Delete (`D`)**: permanently delete the selected or picked dead-letter messages from Messages or the main pane via peek-lock scan and complete (no `ReceiveAndDelete`; disabled in `--read-only` and on the Active tab). Writes a mandatory upfront `.jsonl` backup of the original broker messages before touching the broker and aborts with zero broker calls if backup writing fails. The confirm popup warns explicitly for `Unsupported`, `SendUncertain`, `CleanupPending`, and Pending Edits rows (all allowed to delete); execution stops on the first `CompleteFailed` or `LockLost`.
+- **Load All (`L`)**: sequentially peek up to 1,000 messages (50 per page) on both DLQ and Active tabs (and in `--read-only`) with live progress, live `/` filtering as pages arrive, `esc` cancellation keeping already-loaded pages, and manual scroll-paging past the 1,000-message cap.
+
+### Changed
+
+- Picking (`space`, `v`, `A`) is now available on the Active tab and in `--read-only` mode (for export); on Active, `A` selects or unselects all visible loaded rows. `r`, `c`, and `D` remain blocked on Active and in `--read-only`.
+- Bulk Resubmit (`r`) and DLQ Delete (`D`) now run any number of picked messages automatically in sequential chunks after one confirmation (`MaxBatch = 50` for Resubmit, `MaxDeleteBatch = 75` for Delete, sized from real-namespace measurements in `docs/spike-bulk-sizing.md`). Large selections (`> 50` for Resubmit, `> 75` for Delete) use a guard-only confirm pre-check (no per-message peeks before confirm) with a `DeadLetterReason` summary and a 10-row capped preview, show live chunk progress while running, stop gracefully between chunks on `esc` or quit/signals (`q`, `ctrl-c`, `SIGTERM`, `SIGHUP`), and keep failed or unattempted rows picked after partial stops while unpicking completed rows.
+
 ## [0.4.0] - 2026-11-25
 
 ### Changed
