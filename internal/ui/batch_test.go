@@ -134,11 +134,28 @@ func TestBulkResubmitGoneRowsLeave(t *testing.T) {
 	}
 }
 
-func TestPickRefusedOnActiveAndClearedByTab(t *testing.T) {
-	m := keysIn(t, onOrders(t, fake.New()), "space", "tab", "space")
-	if len(m.pickedSeqs()) != 0 || m.status.level != statusWarn {
-		t.Fatalf("picks %v status %q", m.pickedSeqs(), m.status.text)
+func TestPickOnActiveClearedByTabAndRefusesResubmit(t *testing.T) {
+	be := fake.New()
+	// Picking on DLQ is cleared when switching to Active.
+	m := keysIn(t, onOrders(t, be), "space", "tab")
+	if len(m.pickedSeqs()) != 0 {
+		t.Fatalf("tab should clear DLQ picks: %v", m.pickedSeqs())
 	}
+	// Picking works on Active (space, v range, A all visible).
+	m = keysIn(t, m, "space")
+	if len(m.pickedSeqs()) != 1 || m.status.text != "" {
+		t.Fatalf("space on Active: picks %v status %q", m.pickedSeqs(), m.status.text)
+	}
+	// r and c are still strictly refused on Active even with picks.
+	m = keysIn(t, m, "r")
+	if !m.stack.AtRoot() || m.status.level != statusWarn || m.status.text != activeRefusal || len(be.Events()) != 0 {
+		t.Fatalf("r on Active with picks: top %v status %q level %v events %v", m.stack.Top(), m.status.text, m.status.level, be.Events())
+	}
+	m = keysIn(t, m, "c")
+	if !m.stack.AtRoot() || m.status.level != statusWarn || m.status.text != activeRefusal || len(be.Events()) != 0 {
+		t.Fatalf("c on Active with picks: top %v status %q level %v events %v", m.stack.Top(), m.status.text, m.status.level, be.Events())
+	}
+	// Switching back to DLQ clears Active picks.
 	if m = keysIn(t, m, "tab"); len(m.pickedSeqs()) != 0 {
 		t.Fatalf("back on DLQ: picks %v", m.pickedSeqs())
 	}

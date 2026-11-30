@@ -37,6 +37,7 @@ type keyMap struct {
 	SubQueue      key.Binding // Messages: tab
 	Resubmit      key.Binding // Messages, Main: r
 	FinishCleanup key.Binding // Messages, Main: c
+	Export        key.Binding // Messages, Main: w
 	Sort          key.Binding // Entities: s
 	Pick          key.Binding // Messages: space
 	PickRange     key.Binding // Messages: v
@@ -113,10 +114,11 @@ var keys = keyMap{
 
 	Resubmit:      key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "resubmit")),
 	FinishCleanup: key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "finish cleanup")),
+	Export:        key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "export")),
 	Sort:          key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "sort path / DLQ")),
 	Pick:          key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "pick")),
 	PickRange:     key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "pick range")),
-	PickReason:    key.NewBinding(key.WithKeys("A"), key.WithHelp("A", "pick same reason")),
+	PickReason:    key.NewBinding(key.WithKeys("A"), key.WithHelp("A", "pick same reason / all")),
 
 	EditBody:   key.NewBinding(key.WithKeys("E"), key.WithHelp("E", "edit body")),
 	AddPropMsg: key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "set prop")),
@@ -165,9 +167,9 @@ func contextBindings(c ContextID) []key.Binding {
 		return []key.Binding{keys.Open, keys.Sort}
 	case CtxMessages:
 		return []key.Binding{keys.FocusMainOp, keys.SubQueue, keys.Resubmit, keys.FinishCleanup,
-			keys.AddPropMsg, keys.EditBody, keys.Discard, keys.Pick, keys.PickRange, keys.PickReason}
+			keys.Export, keys.AddPropMsg, keys.EditBody, keys.Discard, keys.Pick, keys.PickRange, keys.PickReason}
 	case CtxMain:
-		return []key.Binding{keys.Back, keys.Resubmit, keys.FinishCleanup,
+		return []key.Binding{keys.Back, keys.Resubmit, keys.FinishCleanup, keys.Export,
 			keys.EditBody, keys.EditProp, keys.AddProp, keys.RemoveProp, keys.EditField, keys.Discard,
 			keys.Search, keys.NextMatch, keys.PrevMatch}
 	case CtxHelp:
@@ -205,7 +207,8 @@ func globalBindings() []key.Binding {
 // optionFlags say which context keys apply to the selected message.
 type optionFlags struct {
 	repair  bool    // r: DLQ tab, not --read-only, and allowed for the selected row / picks
-	pick    bool    // space: DLQ tab, not --read-only
+	pick    bool    // space: entity open with a message or picks (DLQ or Active, including --read-only)
+	export  bool    // w: entity open with a message or picks (DLQ or Active, including --read-only)
 	cleanup bool    // c: a CleanupPending row, not --read-only
 	edit    bool    // edit keys: DLQ tab with an editable message selected
 	discard bool    // x: the message has Pending Edits (and is editable)
@@ -235,6 +238,10 @@ func optionsBindings(c ContextID, f optionFlags) []key.Binding { //nolint:gocogn
 			}
 		case keys.Pick.Help():
 			if !f.pick {
+				continue
+			}
+		case keys.Export.Help():
+			if !f.export {
 				continue
 			}
 		case keys.FinishCleanup.Help():

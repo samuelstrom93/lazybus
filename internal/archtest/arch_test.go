@@ -3,7 +3,8 @@
 // protect (descriptive — only the tests are enforced):
 //
 //	cmd/lazybus ──wires──▶ bus, bus/azure, bus/fake, recent, ui
-//	ui ──────────────────▶ bus, recent      (the bus.Backend interface, never a transport)
+//	ui ──────────────────▶ bus, export, recent (the bus.Backend interface, never a transport)
+//	export ──────────────▶ bus              (self-contained JSONL message writer)
 //	bus/azure, bus/fake ─▶ bus              (the transports)
 //	seed ────────────────▶ bus/azure        (emulator seeder: tools/seed and E2E tests)
 //	bus, recent: leaves
@@ -90,7 +91,7 @@ func load() (map[string][]string, error) {
 		g[rel(p.ImportPath)] = imports
 	}
 	// A rule or allow-list entry naming a package that no longer exists would pass vacuously.
-	for _, want := range []string{"cmd/lazybus", busPkg, azurePkg, fakePkg, recentPkg, uiPkg, seedPkg} {
+	for _, want := range []string{"cmd/lazybus", busPkg, azurePkg, fakePkg, exportPkg, recentPkg, uiPkg, seedPkg} {
 		if _, ok := g[want]; !ok {
 			return nil, fmt.Errorf("package %s not found in the import graph; update the rules in arch_test.go", want)
 		}
@@ -133,6 +134,7 @@ const (
 	busPkg    = "internal/bus"
 	azurePkg  = "internal/bus/azure"
 	fakePkg   = "internal/bus/fake"
+	exportPkg = "internal/export"
 	recentPkg = "internal/recent"
 	uiPkg     = "internal/ui"
 	seedPkg   = "internal/seed"
@@ -166,13 +168,28 @@ func TestLeavesImportNoModulePackage(t *testing.T) {
 // TestUIImportsOnlyBusAndRecent: the UI talks to a bus.Backend, never to a concrete
 // transport, so it runs the same against Azure, the emulator and --demo (fake).
 func TestUIImportsOnlyBusAndRecent(t *testing.T) {
-	allowed := []string{busPkg, recentPkg}
+	allowed := []string{
+		busPkg,
+		// Writes peeked bus.Message values to JSONL files for manual export (w) and pre-delete backups.
+		exportPkg,
+		recentPkg,
+	}
 	for _, imp := range graph(t)[uiPkg] {
 		if isModule(imp) && !slices.Contains(allowed, imp) {
 			t.Errorf("%s imports %s, but the UI may only import %v from lazybus. "+
 				"Add what the UI needs to the bus.Backend interface (or a type in internal/bus), "+
 				"implement it in the transports, and let cmd/lazybus choose the transport.",
 				uiPkg, imp, allowed)
+		}
+	}
+}
+
+// TestExportImportsOnlyBus: export serializes bus.Message values and knows
+// nothing of transports, the UI or recent entities.
+func TestExportImportsOnlyBus(t *testing.T) {
+	for _, imp := range graph(t)[exportPkg] {
+		if isModule(imp) && imp != busPkg {
+			t.Errorf("%s imports %s, but export may only import %s from lazybus.", exportPkg, imp, busPkg)
 		}
 	}
 }

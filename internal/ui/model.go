@@ -31,6 +31,9 @@ type Options struct {
 	// Recent keeps the entities opened last, for ctrl-r; nil keeps none
 	// (--demo, tests).
 	Recent *recent.Store
+	// ExportDir is the directory w writes JSONL exports to; empty uses
+	// export.DefaultDir(os.Getenv).
+	ExportDir string
 }
 
 // DefaultCallTimeout is the per-call deadline for broker calls.
@@ -252,7 +255,7 @@ type Model struct {
 	// CleanupPending). Copied on write.
 	marks   map[markKey]rowMark
 	confirm confirmState // the open confirm popup (CtxConfirm)
-	picks   pickState    // the picked DLQ rows (space, v, A)
+	picks   pickState    // the picked rows of the open list (space, v, A)
 	edit    editState    // the open edit popup (CtxEdit)
 	// pending holds the Pending Edits per DLQ message, in memory only.
 	// Copied on write. editRev numbers the edits (pending.rev).
@@ -517,6 +520,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo // bu
 		if msg.err != nil {
 			m.logf(true, "save recent entities: %v", msg.err)
 		}
+
+	case exportDoneMsg:
+		m = m.exportDone(msg)
 
 	case deferredQuitMsg:
 		m.quitAfterCall = msg.quit
@@ -844,6 +850,8 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg, quitAsked bool) (Model, tea.C
 		return m.pickSameReason()
 	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.FinishCleanup):
 		return m.startRepair(confirmCleanup)
+	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.Export):
+		return m.startExport()
 	case (cur == CtxMessages || cur == CtxMain) && key.Matches(msg, keys.Discard):
 		return m.startDiscard()
 	case cur == CtxMessages && key.Matches(msg, keys.EditBody),

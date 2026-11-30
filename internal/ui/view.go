@@ -1195,9 +1195,13 @@ func (m Model) optionsBarBindings() []key.Binding {
 func (m Model) barFlags() optionFlags {
 	f := optionFlags{tab: m.tab, search: m.search.term != ""}
 	dlqWrite := !m.opts.ReadOnly && m.subQueue == bus.DeadLetter
-	f.pick = dlqWrite
+	msg, hasMsg := m.selectedMessage()
+	hasPicks := len(m.pickedSeqs()) > 0 || m.picks.ranging
+	canOperate := m.openNS != nil && m.openEntity != nil && (hasMsg || hasPicks)
+	f.pick = canOperate
+	f.export = canOperate
 	f.repair = dlqWrite
-	if msg, ok := m.selectedMessage(); ok && m.subQueue == bus.DeadLetter {
+	if hasMsg && m.subQueue == bus.DeadLetter {
 		mark, marked := m.markOf(msg.SequenceNumber)
 		f.cleanup = dlqWrite && marked && mark.outcome == bus.CleanupPending
 		// Pending Edits are locked on SendUncertain and CleanupPending rows.
@@ -1207,7 +1211,7 @@ func (m Model) barFlags() optionFlags {
 			f.repair = false
 		}
 	}
-	if len(m.pickedSeqs()) > 0 || m.picks.ranging {
+	if hasPicks {
 		// When rows are picked, r operates on the picks rather than the cursor row.
 		f.repair = dlqWrite && m.hasEligibleBatch()
 	}
@@ -1235,7 +1239,7 @@ func (m Model) hasEligibleBatch() bool {
 // tab navigation last.
 var optionsDropOrder = []key.Help{
 	keys.Pick.Help(), keys.Jump.Help(), keys.Filter.Help(), keys.Search.Help(),
-	keys.AddPropMsg.Help(), keys.EditBody.Help(),
+	keys.Export.Help(), keys.AddPropMsg.Help(), keys.EditBody.Help(),
 	keys.FocusMainOp.Help(), keys.SubQueue.Help(), tabsHint.Help(),
 }
 

@@ -12,11 +12,12 @@ import (
 	"github.com/samuelstrom93/lazybus/internal/bus"
 )
 
-// Picking DLQ messages and resubmitting them in one call (bulk DLQ
-// Repair). space picks the row, v starts a range that follows the cursor
-// (v or space again keeps it), A picks every loaded row with the cursor
-// row's DeadLetterReason. r with picks resubmits them all: one scan, then
-// each in turn, stopping at the first SendUncertain or CleanupPending.
+// Picking messages (for export on DLQ/Active and bulk DLQ Repair) and
+// resubmitting picked DLQ rows in one call. space picks the row, v starts a
+// range that follows the cursor (v or space again keeps it), A picks every
+// visible loaded row with the cursor row's DeadLetterReason on DLQ or every
+// visible loaded row on Active. r with picks resubmits them all: one scan,
+// then each in turn, stopping at the first SendUncertain or CleanupPending.
 
 // Messages returned by the bulk commands.
 type (
@@ -32,10 +33,26 @@ type (
 	}
 )
 
-// pickState is the picked rows of the open DLQ list.
+// pickKey identifies a picked message row across reloads of the open list
+// (either DLQ or Active).
+type pickKey struct {
+	fqdn, path string
+	kind       bus.EntityKind
+	sub        bus.SubQueue
+	seq        int64
+}
+
+func (m Model) pickKeyOf(seq int64) (pickKey, bool) {
+	if m.openNS == nil || m.openEntity == nil {
+		return pickKey{}, false
+	}
+	return pickKey{m.openNS.FQDN, m.openEntity.Path, m.openEntity.Kind, m.subQueue, seq}, true
+}
+
+// pickState is the picked rows of the open message list.
 type pickState struct {
 	// rows are the picked rows; copied on write.
-	rows map[markKey]bool
+	rows map[pickKey]bool
 	// ranging: v is on; the rows from anchor to the cursor are picked too.
 	ranging bool
 	anchor  int64
@@ -45,16 +62,24 @@ type pickState struct {
 func (m *Model) clearPicks() { m.picks = pickState{} }
 
 // canPick reports why rows can't be picked now; empty when they can.
+// Picking is allowed in --read-only and on Active so rows can be exported.
 func (m Model) canPick() string {
-	switch {
-	case m.opts.ReadOnly:
-		return "read-only mode (--read-only): picking is for resubmit, which is disabled"
-	case m.subQueue == bus.Active:
-		return activeRefusal
-	case m.openNS == nil || m.openEntity == nil:
+	if m.openNS == nil || m.openEntity == nil {
 		return "open an entity first"
 	}
 	return ""
+}
+
+// canBatch reports why a bulk resubmit can't run now; empty when it can.
+func (m Model) canBatch() string {
+	switch {
+	case m.opts.ReadOnly:
+		return "read-only mode (--read-only): r is disabled"
+	case m.subQueue == bus.Active:
+		return activeRefusal
+	default:
+		return m.canPick()
+	}
 }
 
 // rangeRows are the visible indices v covers: anchor to cursor.
@@ -82,7 +107,7 @@ func (m Model) isPicked(i int) bool {
 	if from, to, ok := m.rangeRows(); ok && i >= from && i <= to {
 		return true
 	}
-	k, ok := m.markKeyOf(m.messages.items[i].SequenceNumber)
+	k, ok := m.pickKeyOf(m.messages.items[i].SequenceNumber)
 	return ok && m.picks.rows[k]
 }
 
@@ -93,7 +118,7 @@ func (m Model) pickedSeqs() []int64 {
 	if len(m.picks.rows) == 0 && !m.picks.ranging {
 		return nil
 	}
-	if _, ok := m.markKeyOf(0); !ok {
+	if _, ok := m.pickKeyOf(0); !ok {
 		return nil
 	}
 	inRange := map[int64]bool{}
@@ -104,7 +129,7 @@ func (m Model) pickedSeqs() []int64 {
 	}
 	var out []int64
 	for _, msg := range m.messages.all {
-		k, _ := m.markKeyOf(msg.SequenceNumber)
+		k, _ := m.pickKeyOf(msg.SequenceNumber)
 		if m.picks.rows[k] || inRange[msg.SequenceNumber] {
 			out = append(out, msg.SequenceNumber)
 		}
@@ -116,10 +141,10 @@ func (m Model) pickedSeqs() []int64 {
 func (m *Model) setPicked(on bool, seqs ...int64) {
 	rows := maps.Clone(m.picks.rows)
 	if rows == nil {
-		rows = map[markKey]bool{}
+		rows = map[pickKey]bool{}
 	}
 	for _, seq := range seqs {
-		if k, ok := m.markKeyOf(seq); ok {
+		if k, ok := m.pickKeyOf(seq); ok {
 			if on {
 				rows[k] = true
 			} else {
@@ -173,9 +198,9 @@ func (m Model) toggleRange() (Model, tea.Cmd) {
 	return m, nil
 }
 
-// pickSameReason is A on Messages: pick every visible loaded row with the
-// cursor row's DeadLetterReason (the filter applies), or unpick them when
-// all already are.
+// pickSameReason is A on Messages: on DLQ, pick every visible loaded row with
+// the cursor row's DeadLetterReason (the filter applies), or unpick them when
+// all already are; on Active, pick or unpick every visible loaded row.
 func (m Model) pickSameReason() (Model, tea.Cmd) {
 	if why := m.canPick(); why != "" {
 		m.setStatus(statusWarn, "%s", why)
@@ -187,6 +212,10 @@ func (m Model) pickSameReason() (Model, tea.Cmd) {
 	}
 	if m.picks.ranging {
 		m.commitRange()
+	}
+	if m.subQueue == bus.Active {
+		m.pickAllVisible()
+		return m, nil
 	}
 	var seqs []int64
 	all := true
@@ -210,11 +239,30 @@ func (m Model) pickSameReason() (Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) pickAllVisible() {
+	seqs := make([]int64, 0, len(m.messages.items))
+	all := true
+	for i, msg := range m.messages.items {
+		seqs = append(seqs, msg.SequenceNumber)
+		all = all && m.isPicked(i)
+	}
+	m.setPicked(!all, seqs...)
+	if all {
+		m.setStatus(statusInfo, "unpicked %d row%s", len(seqs), plural(len(seqs)))
+		return
+	}
+	text := fmt.Sprintf("picked %d loaded row%s", len(seqs), plural(len(seqs)))
+	if m.messages.more {
+		text += " (more may follow on pages not loaded yet)"
+	}
+	m.setStatus(statusInfo, "%s", text)
+}
+
 // --- resubmit --------------------------------------------------------------
 
 // startBatch is r with picked rows: refusals, then the pre-check.
 func (m Model) startBatch() (Model, tea.Cmd) {
-	if why := m.canPick(); why != "" {
+	if why := m.canBatch(); why != "" {
 		m.setStatus(statusWarn, "%s", why)
 		return m, nil
 	}
