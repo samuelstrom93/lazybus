@@ -4,6 +4,8 @@ All notable changes to lazybus are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
 ### Added
 
 - **Export (`w`)**: export picked messages (or the selected message) as JSON Lines (`.jsonl`) from Messages or the main pane on both DLQ and Active tabs, including in `--read-only`. Always writes the original peeked broker messages (never Pending Edits) with self-contained namespace/entity/sub-queue metadata, envelope fields, typed application properties, and UTF-8 or base64 bodies to `$XDG_STATE_HOME/lazybus/exports/` (default `~/.local/state/lazybus/exports/`, directory mode `0700`, file mode `0600`, no automatic pruning).
