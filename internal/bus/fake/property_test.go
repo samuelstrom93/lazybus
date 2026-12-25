@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +58,18 @@ func (f scenarioFaults) none() bool {
 		f.abandon.Err == nil && len(f.slow) == 0 && f.lock == healthyLock && !f.cancels
 }
 
+// explain reports whether f can make this abandon fail.
+func (f scenarioFaults) explain(ae bus.AbandonError) bool {
+	switch {
+	case errors.Is(ae.Err, errDetached):
+		return f.receiveFailsAfter >= 0
+	case errors.Is(ae.Err, errLockLost):
+		tookEffect := f.complete.After && f.complete.Seq == ae.SequenceNumber
+		return tookEffect || len(f.slow) > 0 || f.lock != healthyLock
+	}
+	return f.abandon.Err != nil && (f.abandon.Seq == 0 || f.abandon.Seq == ae.SequenceNumber)
+}
+
 func drawScenario(t *rapid.T, maxItems int) scenario {
 	s := scenario{
 		entity: rapid.SampledFrom([]bus.Entity{
@@ -71,6 +84,7 @@ func drawScenario(t *rapid.T, maxItems int) scenario {
 	for i := range rapid.IntRange(0, 90).Draw(t, "dlq size") {
 		seq += int64(rapid.SampledFrom([]int{1, 1, 1, 2, 5}).Draw(t, "seq gap"))
 		m := deadLetterMessage(i, seq, "p", int(seq), Epoch)
+		m.To, m.ReplyToSessionID, m.TimeToLive = "to", "reply-session", time.Duration(seq)*time.Hour
 		if rapid.IntRange(0, 9).Draw(t, "unsupported") == 9 {
 			m.Unsupported = "AMQP value body"
 		}
@@ -164,14 +178,15 @@ func drawFaults(t *rapid.T, items []scenarioItem) scenarioFaults {
 	return f
 }
 
-// world is one live copy of a scenario.
 type world struct {
 	scenario
 	b   *Backend
 	clk *clock
 	ctx context.Context
-	// early lists calls that should not have been made any more.
-	early []string
+
+	mu   sync.Mutex
+	late []string // calls made after their lock, context or receiver ran out
+	open int      // receivers not closed yet
 }
 
 func (s scenario) build() *world {
@@ -227,9 +242,7 @@ func (p *probe) call(op Op) {
 
 func (p *probe) Send(ctx context.Context, ns bus.Namespace, t bus.Target, m bus.Locked, id string, edits bus.Edits) (bool, error) {
 	p.w.checkMargin(OpSend, m)
-	if ctx.Err() != nil {
-		p.w.early = append(p.w.early, fmt.Sprintf("send of seq %d on a dead context", m.SequenceNumber()))
-	}
+	p.w.checkContext(ctx, OpSend, m)
 	p.call(OpSend)
 	return p.driver.Send(ctx, ns, t, m, id, edits)
 }
@@ -239,24 +252,39 @@ func (p *probe) DeadLetterReceiver(ctx context.Context, ns bus.Namespace, e bus.
 	if err != nil {
 		return nil, err
 	}
+	p.w.open++
 	return &probeReceiver{DeadLetterReceiver: r, p: p}, nil
 }
 
 type probeReceiver struct {
 	bus.DeadLetterReceiver
-	p *probe
+	p     *probe
+	first bus.Locked
+}
+
+func (r *probeReceiver) Close(ctx context.Context) error {
+	r.p.w.open--
+	return r.DeadLetterReceiver.Close(ctx)
 }
 
 func (r *probeReceiver) Receive(ctx context.Context, max int) ([]bus.Locked, error) {
 	if r.p.receives++; r.p.receives-1 == r.p.w.faults.receiveFailsAfter {
 		r.p.w.b.SetFault(OpReceive, Fault{Err: errors.New("link detached")})
 	}
+	if r.first != nil {
+		r.p.w.checkMargin(OpReceive, r.first) // the scan stops before the first lock runs out
+	}
 	r.p.call(OpReceive)
-	return r.DeadLetterReceiver.Receive(ctx, max)
+	got, err := r.DeadLetterReceiver.Receive(ctx, max)
+	if r.first == nil && len(got) > 0 {
+		r.first = got[0]
+	}
+	return got, err
 }
 
 func (r *probeReceiver) Abandon(ctx context.Context, m bus.Locked) error {
 	r.p.call(OpAbandon)
+	r.p.w.checkContext(ctx, OpAbandon, m)
 	return r.DeadLetterReceiver.Abandon(ctx, m)
 }
 
@@ -265,15 +293,30 @@ func (r *probeReceiver) Complete(ctx context.Context, m bus.Locked) error {
 		r.p.w.checkMargin(OpComplete, m) // after a send the original is completed whatever is left
 	}
 	r.p.call(OpComplete)
+	r.p.w.checkContext(ctx, OpComplete, m)
 	return r.DeadLetterReceiver.Complete(ctx, m)
 }
 
-// checkMargin notes a first send or complete on a lock within
-// bus.LockMargin of expiring (spec §6 step 3.3).
+// checkMargin notes a call that relies on a lock within bus.LockMargin of
+// expiring (spec §6 steps 3.1 and 3.3).
 func (w *world) checkMargin(op Op, m bus.Locked) {
 	if left := m.LockedUntil().Sub(w.clk.now()); left <= bus.LockMargin {
-		w.early = append(w.early, fmt.Sprintf("%s of seq %d with %s left on its lock", op, m.SequenceNumber(), left))
+		w.noteLate("%s with %s left on the lock of seq %d", op, left, m.SequenceNumber())
 	}
+}
+
+// checkContext notes a send, or a settle that releases a lock, on a context
+// the caller already ended.
+func (w *world) checkContext(ctx context.Context, op Op, m bus.Locked) {
+	if ctx.Err() != nil {
+		w.noteLate("%s of seq %d on a dead context", op, m.SequenceNumber())
+	}
+}
+
+func (w *world) noteLate(format string, args ...any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.late = append(w.late, fmt.Sprintf(format, args...))
 }
 
 // heal ends every fault and outlasts every lock, foreign ones included.
@@ -291,7 +334,12 @@ func (w *world) heal() {
 func editsFor(it scenarioItem) bus.Edits {
 	var e bus.Edits
 	if it.edited {
-		e.Properties = []bus.PropertyEdit{{Key: "fix", Type: bus.TypeLong, Value: it.seq}}
+		subject := fmt.Sprint("subject ", it.seq)
+		e = bus.Edits{
+			Properties: []bus.PropertyEdit{{Key: "fix", Type: bus.TypeLong, Value: it.seq}},
+			Subject:    &subject, ContentType: new(string),
+			Body: fmt.Append(nil, "body ", it.seq), BodyEdited: true,
+		}
 	}
 	if it.invalid {
 		e.Properties = append(e.Properties, bus.PropertyEdit{Key: bus.MarkerDeadLetterReason, Remove: true})
@@ -323,6 +371,9 @@ func (w *world) singleRequest() bus.RepairRequest {
 	}
 }
 
+// dedup reports whether the target has duplicate detection.
+func (s scenario) dedup() bool { return s.entity.Path == "invoices" }
+
 func (w *world) left() []bus.Message { return dlq(w.b, w.entity) }
 
 func (w *world) inDLQ(seq int64) bool { _, ok := find(w.left(), seq); return ok }
@@ -353,6 +404,9 @@ func checkCall(t *rapid.T, w *world, res result, maxIndex int) {
 	reported := map[int64]bool{}
 	for _, ae := range res.abandonErrors {
 		reported[ae.SequenceNumber] = true
+		if !w.faults.explain(ae) {
+			t.Fatalf("abandon of seq %d failed without a fault: %v\n%v", ae.SequenceNumber, ae.Err, res.log)
+		}
 	}
 	for _, s := range w.b.entity(prodNS.Name, w.entity.Path, w.entity.Kind).deadLetter {
 		if s.token != 0 && s.token != foreignToken && w.clk.now().Before(s.lockedUntil) && !reported[s.msg.SequenceNumber] {
@@ -366,8 +420,8 @@ func checkCall(t *rapid.T, w *world, res result, maxIndex int) {
 		t.Fatalf("Locked = %d, the broker locked %d", res.locked, got)
 	}
 	checkLog(t, w, res.log)
-	if len(w.early) > 0 {
-		t.Fatalf("%s\n%v", strings.Join(w.early, "\n"), res.log)
+	if len(w.late) > 0 || w.open != 0 {
+		t.Fatalf("%d receivers left open, late calls %q\n%v", w.open, w.late, res.log)
 	}
 	// Only requested messages leave the DLQ.
 	for _, m := range w.dlq {
@@ -473,8 +527,6 @@ func maxRow(items []scenarioItem) int {
 	return m
 }
 
-// checkRepaired checks one item's reported outcome against what the broker
-// saw.
 func checkRepaired(t *rapid.T, w *world, it scenarioItem, plan bus.BatchPlanItem, r bus.BatchItemResult) {
 	orig, existed := find(w.dlq, it.seq)
 	sent, left := slices.Contains(w.did(OpSend), it.seq), w.inDLQ(it.seq)
@@ -509,8 +561,8 @@ func checkRepaired(t *rapid.T, w *world, it scenarioItem, plan bus.BatchPlanItem
 		}
 		checkCopy(t, w, it, orig, r)
 	case bus.SendUncertain:
-		if !left {
-			fail("the original is gone, but no copy is confirmed")
+		if !left || w.faults.send.Definite {
+			fail("the original is gone, or the send was definitely rejected")
 		}
 	case bus.SendFailed, bus.LockLost:
 		if sent || !left {
@@ -532,8 +584,7 @@ func hasStaleRow(w *world) bool {
 // checkCopy: the copy is delivered once, carries its own edits and no
 // marker, and has the MessageId the request asked for.
 func checkCopy(t *rapid.T, w *world, it scenarioItem, orig bus.Message, r bus.BatchItemResult) {
-	dedup := w.entity.Path == "invoices"
-	assumedDedup := dedup || w.faults.noManage
+	assumedDedup := w.dedup() || w.faults.noManage
 	newID := w.mode == bus.MessageIDNew || w.mode == bus.MessageIDDefault && assumedDedup
 	if r.OldMessageID != orig.MessageID || (r.NewMessageID != orig.MessageID) != newID {
 		t.Fatalf("seq %d: MessageId %q → %q, want a new one: %v", it.seq, r.OldMessageID, r.NewMessageID, newID)
@@ -544,21 +595,24 @@ func checkCopy(t *rapid.T, w *world, it scenarioItem, orig bus.Message, r bus.Ba
 			copies = append(copies, m)
 		}
 	}
-	if dedup && !newID {
+	if w.dedup() && !newID {
 		return // the broker drops a kept id it has seen (spec §6.1)
 	}
 	if len(copies) != 1 {
 		t.Fatalf("seq %d: %d copies delivered, want 1", it.seq, len(copies))
 	}
-	c := copies[0]
-	want := slices.Clone(orig.Properties)
+	want := orig
+	want.Properties = slices.Clone(orig.Properties)
 	if it.edited {
-		want = append(want, bus.Property{Key: "fix", Type: bus.TypeLong, Value: it.seq})
+		want.Properties = append(want.Properties, bus.Property{Key: "fix", Type: bus.TypeLong, Value: it.seq})
+		want.Body, want.Subject, want.ContentType = fmt.Append(nil, "body ", it.seq), fmt.Sprint("subject ", it.seq), ""
 	}
-	if c.MessageID != r.NewMessageID || !slices.Equal(c.Body, orig.Body) || !reflect.DeepEqual(c.Properties, want) ||
-		c.Subject != orig.Subject || c.ContentType != orig.ContentType || c.SessionID != orig.SessionID ||
-		c.PartitionKey != orig.PartitionKey || c.ReplyTo != orig.ReplyTo || c.DeadLetterReason != "" {
-		t.Fatalf("seq %d: copy %+v of %+v, want properties %v", it.seq, c, orig, want)
+	want.MessageID = r.NewMessageID
+	// Set by the broker, never copied.
+	want.SequenceNumber, want.EnqueuedTime, want.DeliveryCount = copies[0].SequenceNumber, copies[0].EnqueuedTime, 0
+	want.DeadLetterReason, want.DeadLetterErrorDescription = "", ""
+	if !reflect.DeepEqual(copies[0], want) {
+		t.Fatalf("seq %d: copy\n%+v, want\n%+v", it.seq, copies[0], want)
 	}
 }
 
@@ -626,8 +680,6 @@ func TestPropertyDeleteBatch(t *testing.T) {
 	})
 }
 
-// checkDeleted checks one item's reported outcome against what the broker
-// saw.
 func checkDeleted(t *rapid.T, w *world, it scenarioItem, plan bus.DeletePlanItem, r bus.DeleteItemResult) {
 	_, existed := find(w.dlq, it.seq)
 	left := w.inDLQ(it.seq)
@@ -653,6 +705,9 @@ func checkDeleted(t *rapid.T, w *world, it scenarioItem, plan bus.DeletePlanItem
 			fail("it is still there, or never was")
 		}
 	case bus.LockLost, bus.CompleteFailed:
+		if r.Err != nil && (bus.KindOf(r.Err) == bus.ErrLockLost) != (r.Outcome == bus.LockLost) {
+			fail(fmt.Sprintf("the outcome does not match the error %v", r.Err))
+		}
 		// The complete may have taken effect before its error came back.
 		if !left && !(w.faults.complete.After && w.faults.complete.Seq == it.seq) {
 			fail("it is gone")
@@ -741,6 +796,37 @@ func TestPropertyRepairIsABatchOfOne(t *testing.T) {
 		if r.Outcome != it.Outcome || r.NotFound != it.NotFound || r.Detail != it.Detail || r.NewMessageID != it.NewMessageID ||
 			!slices.Equal(r.Log, br.Log) || !reflect.DeepEqual(failedAbandons(r.AbandonErrors), failedAbandons(br.AbandonErrors)) {
 			t.Fatalf("results differ:\n%+v\n%+v\n%v", r, it.RepairResult, br.Log)
+		}
+	})
+}
+
+// A retry passes the previous attempt's id, so duplicate detection can
+// drop a second copy (spec §6 step 4).
+func TestPropertyRepairUsesTheGivenMessageID(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawScenario(t, 1).build()
+		w.heal()
+		w.items[0].index, w.items[0].invalid = rowOf(w.dlq, w.items[0].seq), false
+		orig, found := find(w.dlq, w.items[0].seq)
+		if !found || orig.Unsupported != "" {
+			t.Skip("nothing to repair")
+		}
+		req := w.singleRequest()
+		req.NewMessageID = "previous-attempt"
+
+		r, err := w.b.Repair(w.ctx, req)
+
+		newID := w.mode == bus.MessageIDNew || w.mode == bus.MessageIDDefault && w.dedup()
+		want := orig.MessageID
+		if newID {
+			want = req.NewMessageID
+		}
+		if err != nil || r.Outcome != bus.Resubmitted || r.NewMessageID != want {
+			t.Fatalf("%v (%v), MessageId %q, want %q", r.Outcome, err, r.NewMessageID, want)
+		}
+		copies := active(w.b, w.entity)
+		if len(copies) != 1 || copies[0].MessageID != want {
+			t.Fatalf("copies %+v, want one with MessageId %q", copies, want)
 		}
 	})
 }
