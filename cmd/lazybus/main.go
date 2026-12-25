@@ -140,26 +140,31 @@ func parseFlags(args []string, stdout, stderr io.Writer, getenv func(string) str
 			return c, err
 		}
 	}
-	if len(c.entities) > 0 {
-		opened := 0
-		for _, set := range []bool{c.connectionString != "", c.namespace != "", c.emulator} {
-			if set {
-				opened++
-			}
-		}
-		var msg string
-		switch {
-		case opened == 0:
-			msg = "--entity needs --connection-string, --namespace or --emulator"
-		case opened > 1:
-			msg = "--entity needs exactly one of --connection-string (or LAZYBUS_CONNECTION_STRING), --namespace or --emulator"
-		}
-		if msg != "" {
-			fmt.Fprintf(stderr, "lazybus: %s (see lazybus --help)\n", msg)
-			return c, errors.New(msg)
-		}
+	if err := checkEntities(c); err != nil {
+		fmt.Fprintf(stderr, "lazybus: %v (see lazybus --help)\n", err)
+		return c, err
 	}
 	return c, nil
+}
+
+// checkEntities reports whether --entity has exactly one namespace to open.
+func checkEntities(c config) error {
+	if len(c.entities) == 0 {
+		return nil
+	}
+	opened := 0
+	for _, set := range []bool{c.connectionString != "", c.namespace != "", c.emulator} {
+		if set {
+			opened++
+		}
+	}
+	switch {
+	case opened == 0:
+		return errors.New("--entity needs --connection-string, --namespace or --emulator")
+	case opened > 1:
+		return errors.New("--entity needs exactly one of --connection-string (or LAZYBUS_CONNECTION_STRING), --namespace or --emulator")
+	}
+	return nil
 }
 
 func setExportDays(c *config, s string) error {
