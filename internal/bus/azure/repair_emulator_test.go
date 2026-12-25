@@ -172,7 +172,7 @@ func TestEmulatorRepair(t *testing.T) {
 		for _, k := range []string{"e", "f", "i", "x", "e", "d", "B", "y", "tab", "right", "tab", "4", "2", "enter"} {
 			m = drive(t, m, key(k))
 		}
-		if s := screen(m); !strings.Contains(s, "+fixedBy") || !strings.Contains(s, "✎ 1 pending") {
+		if s := screen(m); !strings.Contains(s, "+fixedBy") || !strings.Contains(s, "✎ 1 edited msg") {
 			t.Fatalf("no pending add:\n%s", s)
 		}
 		m = drive(t, m, key("r"))
