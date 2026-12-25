@@ -301,6 +301,15 @@ func recentStore(c config) *recent.Store {
 	return recent.NewStore(path)
 }
 
+func uiOptions(c config) ui.Options {
+	return ui.Options{
+		ReadOnly:     c.readOnly,
+		Recent:       recentStore(c),
+		ExportDays:   c.exportDays,
+		PruneExports: !c.demo,
+	}
+}
+
 func cliCredential() (azcore.TokenCredential, error) {
 	return azidentity.NewAzureCLICredential(nil)
 }
@@ -323,8 +332,7 @@ func main() {
 		os.Exit(2)
 	}
 	defer closeFn()
-	m := ui.New(be, ui.Options{ReadOnly: c.readOnly, Recent: recentStore(c),
-		ExportDays: c.exportDays, PruneExports: !c.demo})
+	m := ui.New(be, uiOptions(c))
 	final, err := tea.NewProgram(m, tea.WithFilter(ui.Filter)).Run()
 	ui.RemoveBodyTemp()
 	if code := exitCode(final, err, os.Stderr); code != 0 {

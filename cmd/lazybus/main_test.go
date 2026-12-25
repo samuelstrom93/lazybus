@@ -85,6 +85,15 @@ func TestExportDays(t *testing.T) {
 	}
 }
 
+func TestUIOptionsForExports(t *testing.T) {
+	if o := uiOptions(config{exportDays: 7}); o.ExportDays != 7 || !o.PruneExports {
+		t.Errorf("options = %+v, want 7 days and pruning", o)
+	}
+	if o := uiOptions(config{exportDays: 7, demo: true}); o.ExportDays != 7 || o.PruneExports {
+		t.Errorf("--demo: options = %+v, want 7 days and no pruning", o)
+	}
+}
+
 func TestParseEntityFlags(t *testing.T) {
 	noEnv := func(string) string { return "" }
 	c, err := parseFlags([]string{"--emulator", "--entity", "orders", "--entity", "order-events/billing"}, io.Discard, io.Discard, noEnv)
