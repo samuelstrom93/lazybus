@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,10 @@ func TestPruneRemovesOnlyOldLazybusFiles(t *testing.T) {
 	if err := os.Rename(renamed, filepath.Join(dir, "keep-"+filepath.Base(renamed))); err != nil {
 		t.Fatal(err)
 	}
+	ticket := exportAt(t, dir, "ticket", old)
+	if err := os.Rename(ticket, strings.TrimSuffix(ticket, ".jsonl")+"-4711.jsonl"); err != nil {
+		t.Fatal(err)
+	}
 	restamped := exportAt(t, dir, "restamped", old)
 	if err := os.Rename(restamped, filepath.Join(dir, "restamped-20200101T000000Z.jsonl")); err != nil {
 		t.Fatal(err)
@@ -104,6 +109,7 @@ func TestPruneRemovesOnlyOldLazybusFiles(t *testing.T) {
 		"notes.txt",
 		"other-20261101T000000Z.jsonl",
 		"restamped-20200101T000000Z.jsonl",
+		"ticket-20261124T120000Z-4711.jsonl",
 		"touched-20261124T120000Z.jsonl",
 	}
 	if got := fileNames(t, dir); !slices.Equal(got, want) {
@@ -142,9 +148,8 @@ func TestPruneReportsFailureAndGoesOn(t *testing.T) {
 	}
 }
 
-// Whatever the entity names, ages and retention, exactly the exports made
-// more than that many days ago go.
-func TestPruneProperty(t *testing.T) {
+// Exactly the exports made more than that many days ago go.
+func TestPropertyPruneByAge(t *testing.T) {
 	base := t.TempDir()
 	run := 0
 	rapid.Check(t, func(t *rapid.T) {

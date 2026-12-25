@@ -92,6 +92,13 @@ func (m Model) exportsPruned(msg exportsPrunedMsg) Model {
 	return m
 }
 
+// logExportExpiry logs a line of its own: a long path would push it off screen.
+func (m *Model) logExportExpiry() {
+	if m.opts.ExportDays > 0 {
+		m.logf(false, "export files are removed after %s", m.exportAge())
+	}
+}
+
 func (m Model) exportAge() string {
 	return fmt.Sprintf("%d day%s", m.opts.ExportDays, plural(m.opts.ExportDays))
 }
@@ -135,8 +142,9 @@ func (m Model) exportDone(msg exportDoneMsg) Model {
 		m.setStatus(statusErr, "%s", text)
 		return m
 	}
-	text := fmt.Sprintf("exported %d message%s%s → %s", msg.res.Count, plural(msg.res.Count), m.exportExpiry(), msg.res.Path)
+	text := fmt.Sprintf("exported %d message%s → %s", msg.res.Count, plural(msg.res.Count), msg.res.Path)
 	m.logf(false, "%s", text)
-	m.setStatus(statusOK, "%s", text)
+	m.logExportExpiry()
+	m.setStatus(statusOK, "%s%s", text, m.exportExpiry())
 	return m
 }

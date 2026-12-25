@@ -1,5 +1,6 @@
 // Package export writes peeked Service Bus messages to JSON Lines (.jsonl)
-// files for manual export and mandatory pre-delete backups. Each line is a
+// files for manual export and mandatory pre-delete backups, and removes old
+// ones. Each line is a
 // self-contained JSON object carrying the namespace, entity, sub-queue, export
 // timestamp, and original broker message fields.
 package export

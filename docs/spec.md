@@ -201,7 +201,7 @@ Target: the entity the user opened, not `DeadLetterSource` (set only on dead let
 
 - **Original messages only:** export always writes the original peeked broker messages, never Pending Edits.
 - **JSON Lines (`.jsonl`) format (`internal/export`):** one self-contained JSON object per line (`schemaVersion: 1`) carrying `namespace` (`fqdn`, `name`), `entity` (`path`, `kind`), `subQueue`, `exportedAt` (UTC), and `message` (sequence number, enqueued time, `messageId`, `correlationId`, `subject`, `contentType`, `sessionId`, `partitionKey`, `to`, `replyTo`, `replyToSessionId`, `timeToLive`, `deliveryCount`, `deadLetterReason`, `deadLetterErrorDescription`, `deadLetterSource`, optional `unsupported`, typed `properties` as `{key, type, value}`, `body`, and `bodyEncoding` = `"utf8"` for valid UTF-8 or `"base64"` for binary payloads).
-- **Storage & permissions:** files are written atomically (temp file + sync + hard link) into `$XDG_STATE_HOME/lazybus/exports/` (default `~/.local/state/lazybus/exports/`), named `<sanitized-entity>-<UTC-timestamp>.jsonl` (`-1`, `-2`, … on same-second collisions). Directory mode `0700`, file mode `0600`. At start, except with `--demo`, lazybus removes export and backup files more than `--export-days` days old (`LAZYBUS_EXPORT_DAYS`; default 30, `0` = never). A file goes only if it is a regular file, its name has the format above, its first record gives that same entity and timestamp, and both the timestamp and the mtime are past the limit; leftover `.export-*.jsonl.tmp` files go by mtime. Everything else in the directory stays. Removals and failures are logged, and the export status, the backup log line and the delete popup say when the file is removed. Count and full file path are shown in the status bar and command log.
+- **Storage & permissions:** files are written atomically (temp file + sync + hard link) into `$XDG_STATE_HOME/lazybus/exports/` (default `~/.local/state/lazybus/exports/`), named `<sanitized-entity>-<UTC-timestamp>.jsonl` (`-1`, `-2`, … on same-second collisions). Directory mode `0700`, file mode `0600`. At start, except with `--demo`, lazybus removes export and backup files more than `--export-days` days old (`LAZYBUS_EXPORT_DAYS`; default 30, `0` = never). A file goes only if it is a regular file, its name has the format above, its first record gives that same entity and timestamp, and both the timestamp and the mtime are past the limit; leftover `.export-*.jsonl.tmp` files go by mtime. Everything else in the directory stays. Removals and failures are logged, and the export and delete statuses, the log and the delete popup say when the file is removed. Count and full file path are shown in the status bar and command log.
 
 ### 6.5 Load All (`L`)
 
@@ -221,6 +221,7 @@ Target: the entity the user opened, not `DeadLetterSource` (set only on dead let
 - `--namespace <fqdn>`: skip discovery, open that namespace with the az credential.
 - Listing entities needs Manage rights (S4: a Listen-only rule gets `HTTP 401`; peek and send work). On an unauthorized listing the Entities panel says "HTTP 401: the credential lacks Manage rights or is invalid; without Manage, open entities with --entity <queue|topic/subscription>": Azure returns the same `InvalidSignature` body for a queue-scoped Listen+Send rule and for a wrong key (S4), so the hint names both.
 - `--entity <path>` (repeatable): `queue` or `topic/subscription` (kind from the `/`; at most one `/`, both parts non-empty). Needs exactly one of `--connection-string` (incl. `LAZYBUS_CONNECTION_STRING`), `--namespace`, `--emulator`; else a flag error. That namespace's entity list is exactly these, nothing is listed, discovery is skipped (no az credential unless `--namespace`). Counts via `GetQueueRuntimeProperties` / `GetSubscriptionRuntimeProperties` per entity; any error → `?` (never called on the emulator).
+- `--export-days <n>` or `LAZYBUS_EXPORT_DAYS`: whole days export files are kept, 0 to 36500 (§6.4); the flag wins, anything else is a flag error.
 - No secrets written to disk in v0.1.
 
 ## 8. Architecture
@@ -230,7 +231,7 @@ cmd/lazybus/            main, flags
 internal/bus/           service layer: Discovery, Entities, Peek, Repair, Delete (+ guards, outcomes)
 internal/bus/azure/     Azure Service Bus SDK adapter
 internal/bus/fake/      in-memory fake implementing the same interfaces (tests + `--demo`)
-internal/export/        JSONL message export & pre-delete backup writer (imports only `internal/bus`)
+internal/export/        JSONL message export & pre-delete backup writer, removes old files (imports only `internal/bus`)
 internal/recent/        recent entities persistence (`$XDG_STATE_HOME/lazybus/recent.json`)
 internal/ui/            bubbletea root model, context stack, panels, popups, keymap, styles
 internal/ui/testdata/   golden screens

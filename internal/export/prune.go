@@ -12,14 +12,11 @@ import (
 )
 
 var (
-	exportName = regexp.MustCompile(`^(.+)-(\d{8}T\d{6}Z)(?:-\d+)?\.jsonl$`)
+	exportName = regexp.MustCompile(`^(.+)-(\d{8}T\d{6}Z)(?:-[1-9]\d{0,2})?\.jsonl$`)
 	tempName   = regexp.MustCompile(`^\.export-\d+\.jsonl\.tmp$`)
 )
 
-// Prune removes the export files in dir, and temp files a crash left there,
-// that are more than days days old at now, and returns how many it removed.
-// It keeps every file it can't tell Write made. One failing file doesn't stop
-// the others.
+// Prune removes files Write made in dir more than days days before now; 0 removes none.
 func Prune(dir string, now time.Time, days int) (int, error) {
 	if days <= 0 {
 		return 0, nil
@@ -50,8 +47,7 @@ func Prune(dir string, now time.Time, days int) (int, error) {
 	return removed, errors.Join(errs...)
 }
 
-// expired reports whether e is a file Write made before cutoff and nobody
-// has changed since cutoff.
+// expired needs an old mtime too, so a file changed since cutoff stays.
 func expired(path string, e fs.DirEntry, cutoff time.Time) (bool, error) {
 	name := exportName.FindStringSubmatch(e.Name())
 	if !e.Type().IsRegular() || (name == nil && !tempName.MatchString(e.Name())) {
@@ -74,8 +70,7 @@ func expired(path string, e fs.DirEntry, cutoff time.Time) (bool, error) {
 	return writtenAs(path, name[1], name[2])
 }
 
-// writtenAs reports whether the first record in path gives the file the
-// entity and timestamp in its name.
+// writtenAs reports whether path's first record matches the entity and timestamp in its name.
 func writtenAs(path, prefix, ts string) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -84,7 +79,7 @@ func writtenAs(path, prefix, ts string) (bool, error) {
 	defer f.Close()
 	var rec Record
 	if err := json.NewDecoder(f).Decode(&rec); err != nil {
-		return false, nil //nolint:nilerr // not a record, so not our file
+		return false, nil // not a record, so not our file
 	}
 	return rec.SchemaVersion >= 1 &&
 		sanitizeEntity(rec.Entity.Path) == prefix &&

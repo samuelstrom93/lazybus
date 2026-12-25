@@ -358,7 +358,7 @@ func call[T any](f func() (T, error)) (v T, err error) {
 
 // Init starts namespace discovery.
 func (m Model) Init() tea.Cmd {
-	if m.opts.PruneExports && m.opts.ExportDays > 0 {
+	if m.opts.PruneExports {
 		return tea.Batch(m.discover(), m.pruneExports())
 	}
 	return m.discover()

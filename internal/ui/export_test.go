@@ -431,15 +431,15 @@ func TestPruneExportsFailureIsLogged(t *testing.T) {
 func TestExportAndBackupSayWhenTheyAreRemoved(t *testing.T) {
 	m, _ := deleteTestOrders(t, fake.New(), func(o *Options) { o.ExportDays = 30 })
 	m = keysIn(t, m, "w")
-	if !strings.Contains(m.status.text, "exported 1 message (removed after 30 days) → ") {
-		t.Fatalf("status = %q", m.status.text)
+	if !strings.HasSuffix(m.status.text, ".jsonl (removed after 30 days)") || !hasLog(m, "export files are removed after 30 days") {
+		t.Fatalf("status = %q, log = %+v", m.status.text, m.log)
 	}
 	m = keysIn(t, m, "D")
 	if popup := confirmPopupText(m); !strings.Contains(popup, "writes a .jsonl backup before deleting (removed after 30 days); aborts if backup fails") {
 		t.Fatalf("popup = %s", popup)
 	}
 	m = keysIn(t, m, "y")
-	if !hasLog(m, "backup 1 message (removed after 30 days) → ") {
-		t.Fatalf("log = %+v", m.log)
+	if !strings.Contains(m.status.text, ".jsonl) (removed after 30 days)") {
+		t.Fatalf("status = %q", m.status.text)
 	}
 }

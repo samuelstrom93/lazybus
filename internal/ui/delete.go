@@ -302,7 +302,8 @@ func (m Model) deleteDone(msg deleteDoneMsg) (Model, tea.Cmd) {
 	}
 	if msg.backup.Path != "" {
 		m.deleteRun.backup = msg.backup
-		m.logf(false, "backup %d message%s%s → %s", msg.backup.Count, plural(msg.backup.Count), m.exportExpiry(), msg.backup.Path)
+		m.logf(false, "backup %d message%s → %s", msg.backup.Count, plural(msg.backup.Count), msg.backup.Path)
+		m.logExportExpiry()
 	}
 	if m.deleteRun.source == "" && msg.res.Source != "" {
 		m.deleteRun.source = msg.res.Source
@@ -379,7 +380,7 @@ func (m Model) finishDeleteRun(cmds []tea.Cmd) (Model, tea.Cmd) {
 	if run.changed {
 		cmds = append(cmds, m.refreshRepairCounts(run.req.Namespace))
 	}
-	m.status = deleteRunStatus(run, unstarted, m.quitAfterCall != nil)
+	m.status = deleteRunStatus(run, unstarted, m.quitAfterCall != nil, m.exportExpiry())
 	cmd := m.finishCall(tea.Batch(cmds...), deleteRunFailed(run), run.logStart)
 	return m, cmd
 }
@@ -415,7 +416,7 @@ func (m *Model) logDeleteOutcome(source string, ir bus.DeleteItemResult) {
 	}
 }
 
-func deleteRunStatus(run deleteRunState, unstarted int, quitRequested bool) statusLine {
+func deleteRunStatus(run deleteRunState, unstarted int, quitRequested bool, backupExpiry string) statusLine {
 	if run.backupErr != nil || (run.chunkErr != nil && len(run.chunks) == 1) {
 		return statusLine{text: run.chunkErrText, level: statusErr}
 	}
@@ -452,7 +453,7 @@ func deleteRunStatus(run deleteRunState, unstarted int, quitRequested bool) stat
 		level = max(level, statusWarn)
 	}
 	if run.backup.Path != "" {
-		text += " (backup → " + run.backup.Path + ")"
+		text += " (backup → " + run.backup.Path + ")" + backupExpiry
 	}
 	return statusLine{text: text, level: level}
 }
