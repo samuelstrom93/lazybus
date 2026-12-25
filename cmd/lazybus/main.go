@@ -64,7 +64,7 @@ Examples:
   lazybus --connection-string "$CS"         the namespace of a SAS connection string
   lazybus --emulator                        the local Service Bus emulator (ports 5672 / 5300)
   lazybus --demo                            built-in demo data, no Azure
-  lazybus --read-only --namespace sb-prod   browse and peek only: r and c are off
+  lazybus --read-only --namespace sb-prod   browse and peek only: r, c and D are off
   lazybus --connection-string "$CS" --entity orders --entity order-events/billing
                                             only these entities: works without Manage rights
 
@@ -88,7 +88,7 @@ func parseFlags(args []string, stdout, stderr io.Writer, getenv func(string) str
 	fs.BoolVar(&c.emulator, "emulator", false, "open the local Service Bus emulator on localhost")
 	fs.IntVar(&c.emulatorAMQPPort, "emulator-amqp-port", azure.DefaultEmulatorAMQPPort, "emulator AMQP port")
 	fs.IntVar(&c.emulatorAdminPort, "emulator-admin-port", azure.DefaultEmulatorAdminPort, "emulator admin (HTTP) port")
-	fs.BoolVar(&c.readOnly, "read-only", false, "disable every state-changing key (r resubmit, c finish cleanup)")
+	fs.BoolVar(&c.readOnly, "read-only", false, "disable every state-changing key (r resubmit, c finish cleanup, D delete)")
 	fs.Func("entity", "open entity `path` (queue or topic/subscription) instead of listing the entities, which needs Manage rights; repeatable; needs exactly one of --connection-string, --namespace or --emulator", func(s string) error {
 		e, err := bus.ParseEntity(s)
 		if err == nil {

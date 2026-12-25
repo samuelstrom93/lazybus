@@ -4,6 +4,10 @@ All notable changes to lazybus are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Fixed
+
+- `lazybus --help` now says that `--read-only` also disables DLQ Delete (`D`).
+
 ## [0.5.0] - 2026-12-05
 
 ### Added

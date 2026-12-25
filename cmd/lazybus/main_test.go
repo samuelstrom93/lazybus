@@ -89,7 +89,7 @@ func TestHelpAndVersion(t *testing.T) {
 	if !errors.Is(err, flag.ErrHelp) || errOut.Len() != 0 {
 		t.Fatalf("--help: err %v, stderr %q", err, errOut.String())
 	}
-	for _, want := range []string{"Usage:", "-read-only", "-version", "--demo", "press ? for the keybindings"} {
+	for _, want := range []string{"Usage:", "-read-only", "r, c and D are off", "D delete", "-version", "--demo", "press ? for the keybindings"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("--help lacks %q:\n%s", want, out.String())
 		}
