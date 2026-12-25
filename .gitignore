@@ -10,3 +10,6 @@ emulator/.env
 
 # local scratch output (gate log, mutation and CRAP reports)
 .tmp/
+
+# rapid failure files (the test output says how to replay one)
+testdata/rapid/
