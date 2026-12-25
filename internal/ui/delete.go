@@ -302,7 +302,7 @@ func (m Model) deleteDone(msg deleteDoneMsg) (Model, tea.Cmd) {
 	}
 	if msg.backup.Path != "" {
 		m.deleteRun.backup = msg.backup
-		m.logf(false, "backup %d message%s → %s", msg.backup.Count, plural(msg.backup.Count), msg.backup.Path)
+		m.logf(false, "backup %d message%s%s → %s", msg.backup.Count, plural(msg.backup.Count), m.exportExpiry(), msg.backup.Path)
 	}
 	if m.deleteRun.source == "" && msg.res.Source != "" {
 		m.deleteRun.source = msg.res.Source
@@ -495,7 +495,7 @@ func (m Model) deleteBlocks(b *confirmBuilder) (title string, footer []seg) {
 	if len(gone) > 0 {
 		b.listStyled("Skipped", gone, statusWarn)
 	}
-	b.field("Backup", "writes a .jsonl backup before deleting; aborts if backup fails", statusInfo, false)
+	b.field("Backup", "writes a .jsonl backup before deleting"+m.exportExpiry()+"; aborts if backup fails", statusInfo, false)
 	b.field("Scan", p.ScanCost, statusInfo, true)
 	b.gap()
 	for _, w := range p.Warnings {

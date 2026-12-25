@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,6 +13,12 @@ import (
 type exportDoneMsg struct {
 	res export.Result
 	err error
+}
+
+type exportsPrunedMsg struct {
+	dir     string
+	removed int
+	err     error
 }
 
 // startExport handles w on Messages and Main: writes picked rows (committing
@@ -47,14 +54,54 @@ func (m Model) startExport() (Model, tea.Cmd) {
 // writeExport resolves the default export directory when req.Dir is empty and
 // writes the JSONL file. Shared by manual export (w) and pre-delete backup (D).
 func writeExport(req export.Request) (export.Result, error) {
-	if req.Dir == "" {
-		dir, err := export.DefaultDir(os.Getenv)
-		if err != nil {
-			return export.Result{}, err
-		}
-		req.Dir = dir
+	dir, err := exportDir(req.Dir)
+	if err != nil {
+		return export.Result{}, err
 	}
+	req.Dir = dir
 	return export.Write(req)
+}
+
+func exportDir(dir string) (string, error) {
+	if dir != "" {
+		return dir, nil
+	}
+	return export.DefaultDir(os.Getenv)
+}
+
+// pruneExports removes the exports and backups older than ExportDays.
+func (m Model) pruneExports() tea.Cmd {
+	opts := m.opts
+	return func() tea.Msg {
+		dir, err := exportDir(opts.ExportDir)
+		if err != nil {
+			return exportsPrunedMsg{err: err}
+		}
+		n, err := export.Prune(dir, opts.Now(), opts.ExportDays)
+		return exportsPrunedMsg{dir: dir, removed: n, err: err}
+	}
+}
+
+func (m Model) exportsPruned(msg exportsPrunedMsg) Model {
+	if msg.removed > 0 {
+		m.logf(false, "removed %d export file%s older than %s from %s", msg.removed, plural(msg.removed), m.exportAge(), msg.dir)
+	}
+	if msg.err != nil {
+		m.logf(true, "%s", errText("remove old exports", msg.err))
+	}
+	return m
+}
+
+func (m Model) exportAge() string {
+	return fmt.Sprintf("%d day%s", m.opts.ExportDays, plural(m.opts.ExportDays))
+}
+
+// exportExpiry says when an export or backup is removed; empty when it is kept.
+func (m Model) exportExpiry() string {
+	if m.opts.ExportDays <= 0 {
+		return ""
+	}
+	return " (removed after " + m.exportAge() + ")"
 }
 
 // exportMessages returns the original peeked messages to export: picked rows
@@ -88,7 +135,8 @@ func (m Model) exportDone(msg exportDoneMsg) Model {
 		m.setStatus(statusErr, "%s", text)
 		return m
 	}
-	m.logf(false, "exported %d message%s → %s", msg.res.Count, plural(msg.res.Count), msg.res.Path)
-	m.setStatus(statusOK, "exported %d message%s → %s", msg.res.Count, plural(msg.res.Count), msg.res.Path)
+	text := fmt.Sprintf("exported %d message%s%s → %s", msg.res.Count, plural(msg.res.Count), m.exportExpiry(), msg.res.Path)
+	m.logf(false, "%s", text)
+	m.setStatus(statusOK, "%s", text)
 	return m
 }

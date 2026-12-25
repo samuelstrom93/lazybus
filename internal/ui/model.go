@@ -34,6 +34,11 @@ type Options struct {
 	// ExportDir is the directory w writes JSONL exports to; empty uses
 	// export.DefaultDir(os.Getenv).
 	ExportDir string
+	// ExportDays is how many days exports and backups are kept; 0 keeps them
+	// until the user removes them.
+	ExportDays int
+	// PruneExports removes the ones older than ExportDays at start.
+	PruneExports bool
 }
 
 // DefaultCallTimeout is the per-call deadline for broker calls.
@@ -353,6 +358,9 @@ func call[T any](f func() (T, error)) (v T, err error) {
 
 // Init starts namespace discovery.
 func (m Model) Init() tea.Cmd {
+	if m.opts.PruneExports && m.opts.ExportDays > 0 {
+		return tea.Batch(m.discover(), m.pruneExports())
+	}
 	return m.discover()
 }
 
@@ -530,6 +538,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo // bu
 
 	case exportDoneMsg:
 		m = m.exportDone(msg)
+
+	case exportsPrunedMsg:
+		m = m.exportsPruned(msg)
 
 	case deferredQuitMsg:
 		m.quitAfterCall = msg.quit

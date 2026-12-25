@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,7 +45,14 @@ type config struct {
 	// entities (--entity) replace the entity listing of the one namespace
 	// opened; nil lists them.
 	entities []bus.Entity
+	// exportDays is how long export files are kept; 0 keeps them.
+	exportDays int
 }
+
+const (
+	defaultExportDays = 30
+	maxExportDays     = 36500
+)
 
 const usageHead = `lazybus: a terminal UI for Azure Service Bus dead-letter queues.
 Browse, peek, edit and resubmit dead-lettered messages.
@@ -74,6 +82,8 @@ Flags:
 const usageTail = `
 In lazybus, press ? for the keybindings and q to quit.
 Pending Edits live in memory only: they are lost when lazybus quits.
+Exports (w) and delete backups (D) are plain-text files; --export-days says
+how long they are kept.
 `
 
 func parseFlags(args []string, stdout, stderr io.Writer, getenv func(string) string) (config, error) {
@@ -89,6 +99,12 @@ func parseFlags(args []string, stdout, stderr io.Writer, getenv func(string) str
 	fs.IntVar(&c.emulatorAMQPPort, "emulator-amqp-port", azure.DefaultEmulatorAMQPPort, "emulator AMQP port")
 	fs.IntVar(&c.emulatorAdminPort, "emulator-admin-port", azure.DefaultEmulatorAdminPort, "emulator admin (HTTP) port")
 	fs.BoolVar(&c.readOnly, "read-only", false, "disable every state-changing key (r resubmit, c finish cleanup, D delete)")
+	c.exportDays = defaultExportDays
+	exportDaysSet := false
+	fs.Func("export-days", fmt.Sprintf("remove export and delete-backup files older than `n` days at start; 0 keeps them (or LAZYBUS_EXPORT_DAYS) (default %d)", defaultExportDays), func(s string) error {
+		exportDaysSet = true
+		return setExportDays(&c, s)
+	})
 	fs.Func("entity", "open entity `path` (queue or topic/subscription) instead of listing the entities, which needs Manage rights; repeatable; needs exactly one of --connection-string, --namespace or --emulator", func(s string) error {
 		e, err := bus.ParseEntity(s)
 		if err == nil {
@@ -118,6 +134,12 @@ func parseFlags(args []string, stdout, stderr io.Writer, getenv func(string) str
 	if c.connectionString == "" {
 		c.connectionString = getenv("LAZYBUS_CONNECTION_STRING")
 	}
+	if s := getenv("LAZYBUS_EXPORT_DAYS"); s != "" && !exportDaysSet {
+		if err := setExportDays(&c, s); err != nil {
+			fmt.Fprintf(stderr, "lazybus: LAZYBUS_EXPORT_DAYS %q: %v (see lazybus --help)\n", s, err)
+			return c, err
+		}
+	}
 	if len(c.entities) > 0 {
 		opened := 0
 		for _, set := range []bool{c.connectionString != "", c.namespace != "", c.emulator} {
@@ -138,6 +160,15 @@ func parseFlags(args []string, stdout, stderr io.Writer, getenv func(string) str
 		}
 	}
 	return c, nil
+}
+
+func setExportDays(c *config, s string) error {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > maxExportDays {
+		return fmt.Errorf("want whole days from 0 to %d", maxExportDays)
+	}
+	c.exportDays = n
+	return nil
 }
 
 // versionString is "lazybus <version> (<commit>, <date>)": the release
@@ -292,7 +323,8 @@ func main() {
 		os.Exit(2)
 	}
 	defer closeFn()
-	m := ui.New(be, ui.Options{ReadOnly: c.readOnly, Recent: recentStore(c)})
+	m := ui.New(be, ui.Options{ReadOnly: c.readOnly, Recent: recentStore(c),
+		ExportDays: c.exportDays, PruneExports: !c.demo})
 	final, err := tea.NewProgram(m, tea.WithFilter(ui.Filter)).Run()
 	ui.RemoveBodyTemp()
 	if code := exitCode(final, err, os.Stderr); code != 0 {

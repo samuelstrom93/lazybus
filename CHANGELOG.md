@@ -4,6 +4,10 @@ All notable changes to lazybus are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Changed
+
+- **Export files and delete backups are now removed after 30 days**, at the first start after that (not with `--demo`). This includes files written by earlier versions. `--export-days <n>` or `LAZYBUS_EXPORT_DAYS` changes the limit, and `0` keeps them until you remove them. Only files lazybus wrote are removed; move or rename one to keep it. The delete popup and the export and backup messages say when the file goes.
+
 ### Fixed
 
 - `lazybus --help` now says that `--read-only` also disables DLQ Delete (`D`).

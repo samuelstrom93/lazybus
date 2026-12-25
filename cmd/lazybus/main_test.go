@@ -48,6 +48,43 @@ func TestParseFlags(t *testing.T) {
 	}
 }
 
+func TestExportDays(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		args []string
+		want int
+		bad  bool
+	}{
+		{want: 30},
+		{env: "90", want: 90},
+		{env: "0", want: 0},
+		{args: []string{"--export-days", "0"}, want: 0},
+		{env: "90", args: []string{"--export-days", "7"}, want: 7},
+		{env: "30d", args: []string{"--export-days", "7"}, want: 7},
+		{args: []string{"--export-days", "36500"}, want: 36500},
+		{env: "30d", bad: true},
+		{env: "-1", bad: true},
+		{args: []string{"--export-days", "-1"}, bad: true},
+		{args: []string{"--export-days", "36501"}, bad: true},
+		{args: []string{"--export-days", ""}, bad: true},
+	} {
+		var errOut bytes.Buffer
+		c, err := parseFlags(tc.args, io.Discard, &errOut, func(k string) string {
+			if k == "LAZYBUS_EXPORT_DAYS" {
+				return tc.env
+			}
+			return ""
+		})
+		if tc.bad {
+			if err == nil || !strings.Contains(errOut.String(), "want whole days from 0 to 36500") {
+				t.Errorf("env %q args %q: err %v, stderr %q", tc.env, tc.args, err, errOut.String())
+			}
+		} else if err != nil || c.exportDays != tc.want {
+			t.Errorf("env %q args %q: %d days, %v; want %d", tc.env, tc.args, c.exportDays, err, tc.want)
+		}
+	}
+}
+
 func TestParseEntityFlags(t *testing.T) {
 	noEnv := func(string) string { return "" }
 	c, err := parseFlags([]string{"--emulator", "--entity", "orders", "--entity", "order-events/billing"}, io.Discard, io.Discard, noEnv)

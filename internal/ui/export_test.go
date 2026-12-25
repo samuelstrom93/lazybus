@@ -379,3 +379,67 @@ func TestOptionsBarExportAndPickOnActiveAndReadOnly(t *testing.T) {
 		t.Errorf("ReadOnly Main bar = %q", got)
 	}
 }
+
+func TestPruneExportsAtStart(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		days  int
+		prune bool
+		left  int
+	}{
+		{"on", 30, true, 1},
+		{"kept forever", 0, true, 2},
+		{"demo", 30, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, dir := exportTestModel(t, fake.New(), func(o *Options) {
+				o.ExportDays, o.PruneExports = tc.days, tc.prune
+				for _, age := range []int{31, 29} {
+					at := testNow.AddDate(0, 0, -age)
+					res, err := export.Write(export.Request{Dir: o.ExportDir, Entity: bus.Entity{Path: "orders"}, Messages: []bus.Message{{}}, Now: at})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chtimes(res.Path, at, at); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if got := listJSONL(t, dir); len(got) != tc.left {
+				t.Fatalf("left %v, want %d", got, tc.left)
+			}
+			if got := hasLog(m, "removed 1 export file older than 30 days from "+dir); got != (tc.left == 1) {
+				t.Fatalf("removal logged = %v: %+v", got, m.log)
+			}
+		})
+	}
+}
+
+func TestPruneExportsFailureIsLogged(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := exportTestModel(t, fake.New(), func(o *Options) {
+		o.ExportDir, o.ExportDays, o.PruneExports = blocker, 30, true
+	})
+	if !hasLog(m, "remove old exports failed:") {
+		t.Fatalf("log = %+v", m.log)
+	}
+}
+
+func TestExportAndBackupSayWhenTheyAreRemoved(t *testing.T) {
+	m, _ := deleteTestOrders(t, fake.New(), func(o *Options) { o.ExportDays = 30 })
+	m = keysIn(t, m, "w")
+	if !strings.Contains(m.status.text, "exported 1 message (removed after 30 days) → ") {
+		t.Fatalf("status = %q", m.status.text)
+	}
+	m = keysIn(t, m, "D")
+	if popup := confirmPopupText(m); !strings.Contains(popup, "writes a .jsonl backup before deleting (removed after 30 days); aborts if backup fails") {
+		t.Fatalf("popup = %s", popup)
+	}
+	m = keysIn(t, m, "y")
+	if !hasLog(m, "backup 1 message (removed after 30 days) → ") {
+		t.Fatalf("log = %+v", m.log)
+	}
+}

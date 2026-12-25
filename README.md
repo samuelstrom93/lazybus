@@ -47,6 +47,7 @@ In lazybus, press `?` for the keybindings and `q` to quit. In the demo: `2` focu
 | `--emulator-amqp-port <n>` | Emulator AMQP port (default 5672). |
 | `--emulator-admin-port <n>` | Emulator admin HTTP port (default 5300). Also used for a `--connection-string` with `UseDevelopmentEmulator=true`. |
 | `--entity <path>` | Open this entity instead of listing the namespace's entities, which needs Manage rights: a queue name, or `topic/subscription`. Repeatable. Needs exactly one of `--connection-string`, `--namespace` or `--emulator`; skips discovery. |
+| `--export-days <n>` | Remove export and delete-backup files older than `n` days at start (default 30, `0` keeps them). Also read from `LAZYBUS_EXPORT_DAYS`; the flag wins. See [Export](#how-long-exports-are-kept). |
 | `--read-only` | Disable every state-changing key (`r`, `c`, `D`). Picking, Load All (`L`), export (`w`), and Pending Edits still work. |
 | `--demo` | Run against built-in demo data. |
 | `--version` | Print the version and exit. |
@@ -117,7 +118,17 @@ SendUncertain and CleanupPending live in memory only. After a restart the row lo
 
 - **Multi-chunk bulk (`r` and `D`):** any number of picked DLQ messages run automatically in sequential chunks after one confirmation — up to **50** messages per Resubmit chunk and **75** per Delete chunk, sized from real-namespace lock-headroom measurements ([`docs/spike-bulk-sizing.md`](docs/spike-bulk-sizing.md)). Selections above one chunk use a guard-only pre-check (zero per-message peeks before confirm), show a DeadLetterReason summary and a 10-row capped preview in the confirm popup, display live chunk progress while running, and stop cleanly between chunks on `esc` or a quit signal (`q`, `ctrl-c`, `SIGTERM`, `SIGHUP`). Each message keeps its own Pending Edits on resubmit; `m` sets the MessageId mode for the whole run. On any partial stop, finished rows (`Resubmitted`, `Deleted`, `NotFound` gone) are unpicked while failed or unattempted rows remain picked for retry. Bulk resubmit still refuses picked `SendUncertain` or `CleanupPending` rows (resolve them on their own first); bulk delete allows them with explicit confirm warnings.
 - **Delete (`D`):** uses peek-lock scan + complete on DLQ only (never `ReceiveAndDelete`). Before touching the broker, lazybus writes one mandatory `.jsonl` backup file containing all selected original broker messages (never Pending Edits) and aborts with zero broker calls if backup writing fails. The confirm popup warns explicitly for `Unsupported`, `SendUncertain`, `CleanupPending`, and Pending Edits rows (edits are discarded on delete). Execution stops on the first `CompleteFailed` or `LockLost` and leaves remaining rows picked.
-- **Export (`w`):** writes picked rows in list order (or the selected row) as self-contained JSON Lines (`.jsonl`) records carrying namespace, entity, sub-queue, envelope fields, typed properties, and UTF-8 or base64 bodies to `$XDG_STATE_HOME/lazybus/exports/` (default `~/.local/state/lazybus/exports/`, mode `0700`/`0600`, no automatic pruning). Always exports original peeked broker messages, never Pending Edits.
+- **Export (`w`):** writes picked rows in list order (or the selected row) as self-contained JSON Lines (`.jsonl`) records carrying namespace, entity, sub-queue, envelope fields, typed properties, and UTF-8 or base64 bodies to `$XDG_STATE_HOME/lazybus/exports/` (default `~/.local/state/lazybus/exports/`, mode `0700`/`0600`, [removed after 30 days](#how-long-exports-are-kept)). Always exports original peeked broker messages, never Pending Edits.
+
+### How long exports are kept
+
+Exports and delete backups hold whole messages in plain text, and a backup can be the only copy of a deleted message. lazybus removes them when it starts and they are more than 30 days old. To change that, set the number of days in your shell profile, or pass `--export-days <n>` every time; `0` keeps them until you remove them yourself:
+
+```sh
+export LAZYBUS_EXPORT_DAYS=90
+```
+
+To keep one file, move it out of the directory or rename it (`keep-orders-….jsonl`). lazybus removes only files it wrote itself, still under the name it gave them, and logs how many it removed. `--demo` removes nothing.
 
 ### Edit before resubmit
 
