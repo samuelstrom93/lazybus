@@ -4,10 +4,11 @@ All notable changes to lazybus are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 ### Changed
 
 - **Export files and delete backups are now removed after 30 days**, at the first start after that (not with `--demo`). This includes files written by earlier versions. `--export-days <n>` or `LAZYBUS_EXPORT_DAYS` changes the limit, and `0` keeps them until you remove them. Only files lazybus wrote are removed; to keep one, move it or put something before its name. The delete popup and the export and backup messages say when the file goes.
-
 - `esc` cancels the check that runs before a resubmit, cleanup or delete popup opens, so a broker that does not answer no longer blocks the screen for up to two minutes.
 
 ### Fixed
@@ -143,7 +144,8 @@ The first release.
 - Tag-driven releases: `scripts/release.sh vX.Y.Z` measures the release benchmarks (startup, a 10,000-message DLQ, repair, binary size), compares them with the previous release and tags `origin/main`; the tag runs a GitHub workflow that refuses a material regression and publishes the release with the benchmark report.
 - Emulator end-to-end tests (`go test -tags emulator ./...`) and real-namespace end-to-end tests (`go test -tags azure ./...`).
 
-[Unreleased]: https://github.com/samuelstrom93/lazybus/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/samuelstrom93/lazybus/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/samuelstrom93/lazybus/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/samuelstrom93/lazybus/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/samuelstrom93/lazybus/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/samuelstrom93/lazybus/compare/v0.3.0...v0.3.1
