@@ -61,6 +61,8 @@ type pickState struct {
 // clearPicks drops every pick: another list opened, or a batch ran.
 func (m *Model) clearPicks() { m.picks = pickState{} }
 
+const nothingToPick = "no message selected: nothing to pick"
+
 // canPick reports why rows can't be picked now; empty when they can.
 // Picking is allowed in --read-only and on Active so rows can be exported.
 func (m Model) canPick() string {
@@ -174,6 +176,7 @@ func (m Model) togglePick() (Model, tea.Cmd) {
 	}
 	msg, ok := m.selectedMessage()
 	if !ok {
+		m.setStatus(statusInfo, nothingToPick)
 		return m, nil
 	}
 	m.setPicked(!m.isPicked(m.messages.cursor), msg.SequenceNumber)
@@ -192,6 +195,7 @@ func (m Model) toggleRange() (Model, tea.Cmd) {
 	}
 	msg, ok := m.selectedMessage()
 	if !ok {
+		m.setStatus(statusInfo, nothingToPick)
 		return m, nil
 	}
 	m.picks.ranging, m.picks.anchor = true, msg.SequenceNumber
@@ -208,6 +212,7 @@ func (m Model) pickSameReason() (Model, tea.Cmd) {
 	}
 	cur, ok := m.selectedMessage()
 	if !ok {
+		m.setStatus(statusInfo, nothingToPick)
 		return m, nil
 	}
 	if m.picks.ranging {
@@ -334,28 +339,23 @@ func (m Model) startBatch() (Model, tea.Cmd) {
 		return m, nil
 	}
 	req, maxIndex := m.buildBatchRequest(seqs)
-	m.busy = busyState{text: fmt.Sprintf("checking %d message%s of %s", len(seqs), plural(len(seqs)), entityLabel(req.Entity, bus.DeadLetter))}
-	m.stack.Push(CtxBusy)
-	be, timeout := m.be, m.repairTimeout()
+	text := fmt.Sprintf("checking %d message%s of %s", len(seqs), plural(len(seqs)), entityLabel(req.Entity, bus.DeadLetter))
+	be := m.be
 	if len(seqs) > bus.MaxBatch {
 		localItems := buildLocalBatchPlanItems(req.Items, localMessageMap(m.messages.all))
-		plan := func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
+		cmd := m.startPlan(text, func(ctx context.Context) tea.Msg {
 			rp, err := call(func() (bus.RepairPlan, error) {
 				return be.PlanBatchGuard(ctx, req.Namespace, req.Entity, bus.DeadLetter, maxIndex)
 			})
 			return batchPlanDoneMsg{req: req, plan: bus.BatchPlan{RepairPlan: rp, Items: localItems}, err: err}
-		}
-		return m, tea.Batch(plan, m.spin.Tick)
+		})
+		return m, cmd
 	}
-	plan := func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
+	cmd := m.startPlan(text, func(ctx context.Context) tea.Msg {
 		p, err := call(func() (bus.BatchPlan, error) { return be.PlanBatch(ctx, req) })
 		return batchPlanDoneMsg{req: req, plan: p, err: err}
-	}
-	return m, tea.Batch(plan, m.spin.Tick)
+	})
+	return m, cmd
 }
 
 func (m Model) markedRefusal(seqs []int64) string {

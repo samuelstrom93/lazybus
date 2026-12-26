@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,13 +75,26 @@ func sideRows(total int, counts [3]int, expanded int) [3]int {
 	return side
 }
 
+// tooSmall reports whether the window can't show the panels and popups.
+func (m Model) tooSmall() bool {
+	return m.width > 0 && m.height > 0 && (m.width < minWidth || m.height < minHeight)
+}
+
 func (m Model) render() string {
 	if m.width <= 0 || m.height <= 0 {
 		return ""
 	}
-	if m.width < minWidth || m.height < minHeight {
+	if m.tooSmall() {
 		msg := fmt.Sprintf("lazybus needs at least %d×%d (now %d×%d)", minWidth, minHeight, m.width, m.height)
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, fitPlain(msg, m.width))
+		lines := []string{fitPlain(msg, m.width)}
+		if m.height > 1 {
+			hint := "keys are off; ctrl-c quits"
+			if m.callRunning() {
+				hint = "keys are off while a call runs"
+			}
+			lines = append(lines, fitPlain(hint, m.width))
+		}
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, strings.Join(lines, "\n"))
 	}
 	l := m.layout()
 	right := m.renderMain(l)
@@ -177,11 +191,15 @@ func (m Model) titleStyle(c ContextID) lipgloss.Style {
 }
 
 func (m Model) sideTitle(c ContextID, name string, loading bool, filter string, shown, total int) []seg {
+	return append(m.panelTitle(c, name, loading), m.filterTitle(c, filter, shown, total)...)
+}
+
+func (m Model) panelTitle(c ContextID, name string, loading bool) []seg {
 	t := []seg{{name, m.titleStyle(c)}}
 	if loading {
 		t = append(t, seg{" loading…", stDim})
 	}
-	return append(t, m.filterTitle(c, filter, shown, total)...)
+	return t
 }
 
 // filterTitle is the filter part of a panel title: " /text shown/total"
@@ -202,7 +220,7 @@ func (m Model) filterTitle(c ContextID, filter string, shown, total int) []seg {
 }
 
 func (m Model) entitiesTitle() []seg {
-	t := m.sideTitle(CtxEntities, "2 Entities", m.entities.loading, "", 0, 0)
+	t := m.panelTitle(CtxEntities, "2 Entities", m.entities.loading)
 	if m.sortDLQ {
 		t = append(t, seg{" by DLQ", stDim})
 	}
@@ -688,7 +706,8 @@ func (m Model) logLines(n, width int) []string {
 	for i := range n {
 		if j := start + i; j < len(m.log) {
 			e := m.log[j]
-			out[i] = row([]seg{{" " + e.at.In(m.opts.Location).Format("15:04") + " ", stDim}, {e.text, levelStyle(e.level)}}, width, false)
+			at := " " + e.at.In(m.opts.Location).Format("15:04") + " "
+			out[i] = row([]seg{{at, stDim}, {fitLogText(e, width-ansi.StringWidth(at)), levelStyle(e.level)}}, width, false)
 		} else {
 			out[i] = strings.Repeat(" ", width)
 		}
@@ -704,6 +723,39 @@ func fitStyled(s string, width int) string {
 	// Measure after truncating: a wide rune that does not fit is dropped
 	// whole, which can leave the line one cell short.
 	return s + strings.Repeat(" ", max(0, width-ansi.StringWidth(s)))
+}
+
+// fitPath shortens path in text until its file name fits in width.
+func fitPath(text, path string, width int) string {
+	before, after, ok := strings.Cut(text, path)
+	if path == "" || !ok || ansi.StringWidth(text) <= width {
+		return text
+	}
+	if used := ansi.StringWidth(before + path); used < width || used == width && after == "" {
+		return text // only what follows the path is cut
+	}
+	return before + fitFileName(path, width-ansi.StringWidth(before)) + after
+}
+
+// minFileName is the room for "…", the timestamp, a -999 suffix and .jsonl.
+const minFileName = 27
+
+// fitFileName drops the directory, then the start of the name: the end holds the timestamp.
+func fitFileName(path string, width int) string {
+	name := filepath.Base(path)
+	if len(name)+2 <= width || width < minFileName {
+		return "…/" + name
+	}
+	return "…" + name[len(name)-width+1:]
+}
+
+// fitLogText is fitPath, but gives a file name too long for the text the whole line.
+func fitLogText(e logEntry, width int) string {
+	text := fitPath(e.text, e.path, width)
+	if e.path != "" && (ansi.StringWidth(text) > width || !strings.Contains(text, filepath.Base(e.path))) {
+		return "→ " + fitFileName(e.path, width-2)
+	}
+	return text
 }
 
 // linesCache holds the Body tab lines for one (message, width).
@@ -1159,8 +1211,9 @@ func (m Model) renderOptions() string {
 	deferredQuit := m.stack.Top() == CtxBusy && m.quitAfterCall != nil
 	if m.status.text != "" && (m.stack.AtRoot() || deferredQuit) {
 		// The status bar: an outcome or a refusal, until the next key.
-		left = append(left, seg{m.status.text, levelStyle(m.status.level)})
-		l := row(left, max(0, m.width-rw-1), false)
+		w := max(0, m.width-rw-1)
+		left = append(left, seg{fitPath(m.status.text, m.status.path, w-1), levelStyle(m.status.level)})
+		l := row(left, w, false)
 		r, _ := renderSegs(right, rw, nil)
 		return l + " " + r
 	}
@@ -1213,7 +1266,7 @@ func (m Model) barFlags() optionFlags {
 	f.pick = canOperate
 	f.export = canOperate
 	f.del = dlqWrite && canOperate
-	f.repair = dlqWrite
+	f.repair = dlqWrite && hasMsg
 	if hasMsg && m.subQueue == bus.DeadLetter {
 		mark, marked := m.markOf(msg.SequenceNumber)
 		f.cleanup = dlqWrite && marked && mark.outcome == bus.CleanupPending

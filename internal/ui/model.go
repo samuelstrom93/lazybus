@@ -189,6 +189,7 @@ type logEntry struct {
 	text  string
 	err   bool
 	level statusLevel
+	path  string // file named in text; shortened when the log is too narrow
 }
 
 type helpState struct {
@@ -266,11 +267,14 @@ type Model struct {
 	edit    editState    // the open edit popup (CtxEdit)
 	// pending holds the Pending Edits per DLQ message, in memory only.
 	// Copied on write. editRev numbers the edits (pending.rev).
-	pending   map[markKey]pending
-	editRev   int
-	busy      busyState      // the busy popup (CtxBusy)
-	batchRun  batchRunState  // active single/multi-chunk bulk resubmit
-	deleteRun deleteRunState // active single/multi-chunk bulk delete
+	pending map[markKey]pending
+	editRev int
+	busy    busyState // the busy popup (CtxBusy)
+	// planID is the running pre-check, planCancel cancels it (startPlan).
+	planID     int
+	planCancel context.CancelFunc
+	batchRun   batchRunState  // active single/multi-chunk bulk resubmit
+	deleteRun  deleteRunState // active single/multi-chunk bulk delete
 	// quitAfterCall is the quit (tea.Quit or tea.Interrupt) a signal asked
 	// for during a state-changing call; run once the outcome is in.
 	quitAfterCall tea.Cmd
@@ -511,6 +515,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo // bu
 	case messagesLoadedMsg:
 		m, cmd = m.messagesLoaded(msg)
 
+	case preCheckMsg:
+		if msg.id != m.planID {
+			return m, nil // canceled with esc
+		}
+		return m.Update(msg.done)
+
 	case planDoneMsg:
 		m, cmd = m.planDone(msg)
 
@@ -554,7 +564,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo // bu
 		m = m.editorDone(msg)
 
 	case tea.PasteMsg:
-		if m.stack.Top() == CtxEdit {
+		if m.stack.Top() == CtxEdit && !m.tooSmall() {
 			m = m.paste(msg.Content)
 		}
 
@@ -696,6 +706,9 @@ func (m Model) firstPageLoaded(msg messagesLoadedMsg, label string) (Model, tea.
 func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	if key.Matches(msg, keys.ForceQuit) && !m.callRunning() {
 		return m, tea.Quit
+	}
+	if m.tooSmall() && !key.Matches(msg, keys.ForceQuit) {
+		return m, nil // nothing a key would change is on screen
 	}
 	switch m.stack.Top() {
 	case CtxBusy:

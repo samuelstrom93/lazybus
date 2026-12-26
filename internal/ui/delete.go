@@ -149,29 +149,24 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 		seqs = []int64{msg.SequenceNumber}
 	}
 	req, maxIndex := m.buildDeleteRequest(seqs)
-	m.busy = busyState{text: fmt.Sprintf("checking %d message%s of %s", len(seqs), plural(len(seqs)), entityLabel(req.Entity, bus.DeadLetter))}
-	m.stack.Push(CtxBusy)
-	be, timeout := m.be, m.repairTimeout()
+	text := fmt.Sprintf("checking %d message%s of %s", len(seqs), plural(len(seqs)), entityLabel(req.Entity, bus.DeadLetter))
+	be := m.be
 	if len(seqs) > bus.MaxDeleteBatch {
 		localItems := buildLocalDeletePlanItems(req.Items, localMessageMap(m.messages.all))
-		plan := func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
+		cmd := m.startPlan(text, func(ctx context.Context) tea.Msg {
 			p, err := call(func() (bus.DeletePlan, error) {
 				return be.PlanDeleteGuard(ctx, req.Namespace, req.Entity, bus.DeadLetter, maxIndex)
 			})
 			p.Items = localItems
 			return deletePlanDoneMsg{req: req, plan: p, err: err}
-		}
-		return m, tea.Batch(plan, m.spin.Tick)
+		})
+		return m, cmd
 	}
-	plan := func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
+	cmd := m.startPlan(text, func(ctx context.Context) tea.Msg {
 		p, err := call(func() (bus.DeletePlan, error) { return be.PlanDelete(ctx, req) })
 		return deletePlanDoneMsg{req: req, plan: p, err: err}
-	}
-	return m, tea.Batch(plan, m.spin.Tick)
+	})
+	return m, cmd
 }
 
 func (m Model) buildDeleteRequest(seqs []int64) (bus.DeleteRequest, int) {
@@ -302,8 +297,6 @@ func (m Model) deleteDone(msg deleteDoneMsg) (Model, tea.Cmd) {
 	}
 	if msg.backup.Path != "" {
 		m.deleteRun.backup = msg.backup
-		m.logf(false, "backup %d message%s → %s", msg.backup.Count, plural(msg.backup.Count), msg.backup.Path)
-		m.logExportExpiry()
 	}
 	if m.deleteRun.source == "" && msg.res.Source != "" {
 		m.deleteRun.source = msg.res.Source
@@ -375,12 +368,16 @@ func (m Model) finishDeleteRun(cmds []tea.Cmd) (Model, tea.Cmd) {
 		run.skipped += unstarted
 		m.logf(true, "delete %s: %d remaining message%s not attempted", entityLabel(run.req.Entity, bus.DeadLetter), unstarted, plural(unstarted))
 	}
+	// After the outcomes, so a short log still shows it.
+	if b := run.backup; b.Path != "" {
+		m.logFile(fmt.Sprintf("backup %d message%s → %s", b.Count, plural(b.Count), b.Path), b.Path)
+	}
 	m.endBusy()
 	m.deleteRun = deleteRunState{}
 	if run.changed {
 		cmds = append(cmds, m.refreshRepairCounts(run.req.Namespace))
 	}
-	m.status = deleteRunStatus(run, unstarted, m.quitAfterCall != nil, m.exportExpiry())
+	m.status = deleteRunStatus(run, unstarted, len(m.pickedSeqs()) > 0, m.quitAfterCall != nil, m.exportExpiry())
 	cmd := m.finishCall(tea.Batch(cmds...), deleteRunFailed(run), run.logStart)
 	return m, cmd
 }
@@ -416,7 +413,7 @@ func (m *Model) logDeleteOutcome(source string, ir bus.DeleteItemResult) {
 	}
 }
 
-func deleteRunStatus(run deleteRunState, unstarted int, quitRequested bool, backupExpiry string) statusLine {
+func deleteRunStatus(run deleteRunState, unstarted int, picked, quitRequested bool, backupExpiry string) statusLine {
 	if run.backupErr != nil || (run.chunkErr != nil && len(run.chunks) == 1) {
 		return statusLine{text: run.chunkErrText, level: statusErr}
 	}
@@ -440,7 +437,11 @@ func deleteRunStatus(run deleteRunState, unstarted int, quitRequested bool, back
 	}
 	switch {
 	case run.stoppedSeq != 0:
-		text += fmt.Sprintf(" — stopped at seq %d; remaining items stay picked (D to retry)", run.stoppedSeq)
+		text += fmt.Sprintf(" — stopped at seq %d", run.stoppedSeq)
+		if picked {
+			text += "; remaining items stay picked"
+		}
+		text += " (D to retry)"
 	case run.chunkErr != nil:
 		text += " — stopped on error: " + shortErr(run.chunkErr)
 	case run.stopAfterChunk && unstarted > 0:
@@ -455,7 +456,7 @@ func deleteRunStatus(run deleteRunState, unstarted int, quitRequested bool, back
 	if run.backup.Path != "" {
 		text += " (backup → " + run.backup.Path + ")" + backupExpiry
 	}
-	return statusLine{text: text, level: level}
+	return statusLine{text: text, level: level, path: run.backup.Path}
 }
 
 func deleteRunFailed(run deleteRunState) bool {

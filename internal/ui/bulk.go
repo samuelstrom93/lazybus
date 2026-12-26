@@ -85,11 +85,15 @@ func (m Model) inMultiChunk() bool {
 		(m.deleteRun.active && len(m.deleteRun.chunks) > 1)
 }
 
-// handleBusyKey handles keys pressed while CtxBusy is on top. Single-call
-// operations ignore all keys; multi-chunk runs accept esc (stop after the
-// current chunk without cancelling it) and q/ctrl-c (deferred quit after the
-// current chunk).
+// handleBusyKey: esc cancels a pre-check or stops a multi-chunk run after the
+// current chunk, q and ctrl-c defer a quit there; a single call ignores all keys.
 func (m Model) handleBusyKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
+	if !m.busy.changes {
+		if key.Matches(msg, keys.Back) {
+			m.cancelPlan()
+		}
+		return m, nil
+	}
 	if !m.inMultiChunk() {
 		return m, nil
 	}

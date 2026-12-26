@@ -8,8 +8,15 @@ All notable changes to lazybus are listed here. The format follows [Keep a Chang
 
 - **Export files and delete backups are now removed after 30 days**, at the first start after that (not with `--demo`). This includes files written by earlier versions. `--export-days <n>` or `LAZYBUS_EXPORT_DAYS` changes the limit, and `0` keeps them until you remove them. Only files lazybus wrote are removed; to keep one, move it or put something before its name. The delete popup and the export and backup messages say when the file goes.
 
+- `esc` cancels the check that runs before a resubmit, cleanup or delete popup opens, so a broker that does not answer no longer blocks the screen for up to two minutes.
+
 ### Fixed
 
+- In a window smaller than 60×16, where lazybus can't show its panels or popups, every key but `ctrl-c` is now ignored. Before, `D` `y` or `r` `y` there deleted or resubmitted without showing the confirm popup.
+- The file name of an export or delete backup stays visible on narrow screens: the status bar and the log shorten the directory first, and the log names the backup after the outcomes. A long name keeps its end, with the timestamp, in the log.
+- `r`, `c`, `space`, `v` and `A` say that no message is selected instead of doing nothing, and the options bar no longer offers `r` then.
+- The Entities title shows the filter once while you type it.
+- A stopped delete says "remaining items stay picked" only when rows are picked.
 - `lazybus --help` now says that `--read-only` also disables DLQ Delete (`D`).
 
 ## [0.5.0] - 2026-12-05
@@ -134,7 +141,8 @@ The first release.
 - Tag-driven releases: `scripts/release.sh vX.Y.Z` measures the release benchmarks (startup, a 10,000-message DLQ, repair, binary size), compares them with the previous release and tags `origin/main`; the tag runs a GitHub workflow that refuses a material regression and publishes the release with the benchmark report.
 - Emulator end-to-end tests (`go test -tags emulator ./...`) and real-namespace end-to-end tests (`go test -tags azure ./...`).
 
-[Unreleased]: https://github.com/samuelstrom93/lazybus/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/samuelstrom93/lazybus/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/samuelstrom93/lazybus/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/samuelstrom93/lazybus/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/samuelstrom93/lazybus/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/samuelstrom93/lazybus/compare/v0.2.0...v0.3.0

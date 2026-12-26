@@ -24,12 +24,16 @@ _Avoid_: resend, replay, requeue (other tools use these for the copy-and-leave f
 "Resubmit" is the user-facing verb for a DLQ Repair (the `r` key, the Resubmitted outcome).
 
 **Bulk Resubmit**:
-Several picked dead-letter messages of one entity (at most 25) repaired in one call: one scan finds them all, then each gets its own DLQ Repair in turn, stopping at the first Send Uncertain or Resubmit Cleanup Pending.
+Any number of picked dead-letter messages of one entity repaired after one confirmation, in calls of at most 50: one scan per call finds its messages, then each gets its own DLQ Repair in turn, stopping at the first Send Uncertain or Resubmit Cleanup Pending.
 _Avoid_: batch repair, mass resubmit (code uses "batch" for the call's types)
+
+**DLQ Delete**:
+Permanently removing picked or selected dead-letter messages without sending anything, after writing a backup file of the original messages.
+_Avoid_: purge, cleanup
 
 **Finish Cleanup**:
 Checking the dead-letter queue for the original of a Resubmit Cleanup Pending message and removing it if present. Finish Cleanup sends nothing.
-_Avoid_: delete, purge (v0.1 has no general delete)
+_Avoid_: delete, purge (DLQ Delete is another action)
 
 **Resubmit Cleanup Pending**:
 The outcome of a DLQ Repair where the Resubmit Target acknowledged the send and completion of the original remains unconfirmed. The original may already have left the dead-letter queue.
@@ -43,6 +47,6 @@ The ordered set of UI contexts (side panels, main pane, popups, menus, filter) w
 
 ## Relationships
 
-- A DLQ Repair or Bulk Resubmit holds locks only for its own call; nothing else in lazybus ever holds a lock.
+- A DLQ Repair, Bulk Resubmit, Finish Cleanup or DLQ Delete holds locks only for its own call; nothing else in lazybus ever holds a lock.
 - Pending Edits belong to exactly one dead-letter message; a DLQ Repair consumes them.
 - A Resubmit Cleanup Pending message is resolved by a Finish Cleanup, never by a second DLQ Repair.

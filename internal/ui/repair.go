@@ -79,6 +79,7 @@ const (
 type statusLine struct {
 	text  string
 	level statusLevel
+	path  string // file named in text; shortened when the bar is too narrow
 }
 
 // markKey identifies a message row across reloads of the list.
@@ -203,6 +204,11 @@ func (m Model) startRepair(kind confirmKind) (Model, tea.Cmd) {
 	}
 	msg, ok := m.selectedMessage()
 	if !ok || m.openNS == nil || m.openEntity == nil {
+		what := "resubmit"
+		if kind == confirmCleanup {
+			what = "clean up"
+		}
+		m.setStatus(statusInfo, "no message selected: nothing to %s", what)
 		return m, nil
 	}
 	mark, marked := m.markOf(msg.SequenceNumber)
@@ -222,13 +228,9 @@ func (m Model) startRepair(kind confirmKind) (Model, tea.Cmd) {
 		// The repair consumes the message's Pending Edits.
 		req.Edits = m.editsOf(msg.SequenceNumber).Edits
 	}
-	m.busy = busyState{text: fmt.Sprintf("checking %s seq %d", entityLabel(req.Entity, bus.DeadLetter), req.SequenceNumber)}
-	m.stack.Push(CtxBusy)
-	// The pre-check is several calls too: target guards, then the peek.
-	be, timeout := m.be, m.repairTimeout()
-	plan := func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
+	text := fmt.Sprintf("checking %s seq %d", entityLabel(req.Entity, bus.DeadLetter), req.SequenceNumber)
+	be := m.be
+	cmd := m.startPlan(text, func(ctx context.Context) tea.Msg {
 		p, err := call(func() (bus.RepairPlan, error) {
 			if kind == confirmCleanup {
 				return be.PlanCleanup(ctx, req)
@@ -236,8 +238,37 @@ func (m Model) startRepair(kind confirmKind) (Model, tea.Cmd) {
 			return be.PlanRepair(ctx, req)
 		})
 		return planDoneMsg{kind: kind, req: req, plan: p, err: err}
+	})
+	return m, cmd
+}
+
+// preCheckMsg wraps the plan message of pre-check id, to drop it when canceled.
+type preCheckMsg struct {
+	id   int
+	done tea.Msg
+}
+
+// startPlan runs a pre-check (target guards and peeks) under the busy popup.
+func (m *Model) startPlan(text string, plan func(context.Context) tea.Msg) tea.Cmd {
+	m.busy = busyState{text: text}
+	m.stack.Push(CtxBusy)
+	ctx, cancel := context.WithTimeout(context.Background(), m.repairTimeout())
+	m.planID++
+	m.planCancel = cancel
+	id := m.planID
+	run := func() tea.Msg {
+		defer cancel()
+		return preCheckMsg{id: id, done: plan(ctx)}
 	}
-	return m, tea.Batch(plan, m.spin.Tick)
+	return tea.Batch(run, m.spin.Tick)
+}
+
+// cancelPlan stops the running pre-check; its late result is dropped.
+func (m *Model) cancelPlan() {
+	m.planCancel()
+	m.planID++
+	m.endBusy()
+	m.setStatus(statusInfo, "check canceled; nothing changed")
 }
 
 // endBusy closes the busy popup.
@@ -1003,7 +1034,7 @@ func (m Model) overlayBusy(screen string) string {
 	text := m.busy.text + "…"
 	footer := m.busy.footer
 	if footer == "" {
-		footer = "peek only, nothing locked"
+		footer = "peek only, nothing locked  esc cancel"
 		if m.busy.changes {
 			footer = "locks are released before this returns"
 		}

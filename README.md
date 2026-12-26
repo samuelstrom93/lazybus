@@ -108,6 +108,7 @@ The status bar confirms each copy (`copied …`). Copy uses OSC 52, so it reache
 | `space` | Messages (DLQ & Active) | Pick the row for bulk resubmit, delete, or export (● in the list), or unpick it (works in `--read-only`). |
 | `v` | Messages (DLQ & Active) | Pick a range: the rows from here to the cursor. `v` or `space` again keeps it, `esc` cancels it. |
 | `A` | Messages (DLQ & Active) | On DLQ, pick/unpick every visible loaded row (filter applies) with the selected row's DeadLetterReason; on Active, pick/unpick all visible loaded rows. |
+| `esc` | "checking…" popup | Cancel the check that runs before a confirm popup; nothing has changed. |
 | `esc` | Messages | Cancel Load All if running, else cancel range, clear picks, or clear filter (in that order). |
 
 After a successful resubmit or delete the cursor stays on the same row, which now holds the next message, so `r y r y …` works down the list. `--read-only` disables `r`, `c`, and `D`. The Active tab allows picking and `w` export, but refuses `r`, `c`, `D`, and edit keys. During resubmit, delete, or cleanup, `ctrl-c` waits and SIGHUP is held until the call (or active chunk) returns. A deferred SIGTERM reports the outcome on stderr. Exit code 1 includes failed, uncertain, unconfirmed, or unattempted items.
@@ -177,7 +178,7 @@ Every outcome is shown in the status bar, and every broker call that changes sta
 | SendUncertain | Acceptance is unknown. The SDK can recover a link and retry internally. Even a final rejection can follow an accepted transfer. lazybus leaves the original uncompleted. | Amber. `r` is allowed after you check the target; the retry reuses the same MessageId. Duplicates are possible when detection is off or its window has expired. |
 | CleanupPending | Send accepted. The completion reply was inconclusive and the original may already be gone. | Red. `r` is blocked; **Finish Cleanup** (`c`) checks for the original and removes it if found. Cleanup sends nothing. |
 | Deleted | DLQ Delete (`D`) completed the original after writing the upfront `.jsonl` backup; nothing was sent. | Removed. |
-| CompleteFailed | DLQ Delete (`D`) failed to complete the message with a broker error other than `LockLost`. | Kept and still picked (no permanent mark); `D` retries. |
+| CompleteFailed | DLQ Delete (`D`) failed to complete the message with a broker error other than `LockLost`. | Kept, and still picked if it was (no permanent mark); `D` retries. |
 
 A message that Azure auto-forwarded from another entity's dead letters (`ForwardDeadLetteredMessagesTo`) carries `DeadLetterSource`; lazybus still resubmits it to the entity you opened, not to the source.
 
@@ -192,7 +193,7 @@ Install the git hooks once per clone:
 - `pre-commit`: `gofmt -l .` must be empty, `go vet ./...`.
 - `pre-push`: `go test ./...` (unit tests and golden screens), `staticcheck ./...` if installed, the complexity gate (golangci-lint with gocognit and gocyclo at 20, see [`docs/complexity.md`](docs/complexity.md)), `go build ./...`. Skipped for a push that only changes `benchmarks/release/` (the snapshot commit of a release).
 
-`go test ./...` includes architecture tests (`internal/archtest`) for the package layering. It also runs property tests (`TestProperty*`, with [rapid](https://pkg.go.dev/pgregory.net/rapid)) of the rules for resubmit, delete, cleanup, Pending Edits and export removal. Mutation testing (`scripts/mutation.sh`, [`docs/mutation-testing.md`](docs/mutation-testing.md)) and a CRAP report (`scripts/crap.sh`, [`docs/crap-report.md`](docs/crap-report.md)) run on demand only. Coding agents: see [`AGENTS.md`](AGENTS.md).
+`go test ./...` includes architecture tests (`internal/archtest`) for the package layering. It also runs property tests (`TestProperty*`, with [rapid](https://pkg.go.dev/pgregory.net/rapid)) of the rules for resubmit, delete, cleanup, Pending Edits, export removal and keys in a too small window. Mutation testing (`scripts/mutation.sh`, [`docs/mutation-testing.md`](docs/mutation-testing.md)) and a CRAP report (`scripts/crap.sh`, [`docs/crap-report.md`](docs/crap-report.md)) run on demand only. Coding agents: see [`AGENTS.md`](AGENTS.md).
 
 Golden screens live in `internal/ui/testdata/*.golden`. Regenerate them after an intended UI change and inspect the diff before committing:
 
