@@ -73,6 +73,7 @@ func (l loc) String() string { return l.entity().Path }
 
 type azEnv struct {
 	fqdn  string
+	cred  azcore.TokenCredential
 	admin *admin.Client
 	sdk   *azservicebus.Client
 	b     *azure.Backend
@@ -123,7 +124,7 @@ func setupAzure(t *testing.T) *azEnv {
 		t.Fatal(err)
 	}
 	cred := azure.CachedCredential(raw)
-	e := &azEnv{fqdn: fqdn, b: azure.New()}
+	e := &azEnv{fqdn: fqdn, cred: cred, b: azure.New()}
 	t.Cleanup(func() { _ = e.b.Close(context.Background()) })
 	if e.ns, err = e.b.AddNamespace(fqdn, cred); err != nil {
 		t.Fatal(err)
@@ -415,6 +416,22 @@ func (e *azEnv) entity(t *testing.T, l loc) bus.Entity {
 	return bus.Entity{}
 }
 
+// only returns a backend that lists nothing but l, so the UI can't open or
+// delete from any other entity of the namespace.
+func (e *azEnv) only(t *testing.T, l loc) (*azure.Backend, bus.Namespace) {
+	t.Helper()
+	b := azure.New()
+	t.Cleanup(func() { _ = b.Close(context.Background()) })
+	ns, err := b.AddNamespace(e.fqdn, e.cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.UseEntities(ns, []bus.Entity{l.entity()}); err != nil {
+		t.Fatal(err)
+	}
+	return b, ns
+}
+
 func deliveryCounts(ms []bus.Message) map[string]uint32 {
 	out := map[string]uint32{}
 	for _, m := range ms {
@@ -564,6 +581,23 @@ func TestAzure(t *testing.T) {
 			}
 		}
 		checkProps(t, cp.Properties, want)
+	})
+
+	t.Run("ui D y: queue", func(t *testing.T) {
+		q := queue(qMain)
+		e.drainAll(t, q)
+		e.seedDLQ(t, q, seed.QueueMessages())
+		b, ns := e.only(t, q)
+		checkDeleteUI(t, b, ns, q.entity(), seed.QueueMessages())
+	})
+
+	t.Run("ui D y: subscription", func(t *testing.T) {
+		e.needStandard(t, "topics")
+		sa := subscription(subAll)
+		e.drainAll(t, sa, subscription(subOff))
+		e.seedDLQ(t, sa, seed.SubscriptionMessages())
+		b, ns := e.only(t, sa)
+		checkDeleteUI(t, b, ns, sa.entity(), seed.SubscriptionMessages())
 	})
 
 	t.Run("subscription to topic", func(t *testing.T) {

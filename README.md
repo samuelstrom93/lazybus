@@ -241,7 +241,7 @@ az login
 LAZYBUS_AZURE_NAMESPACE=<ns>.servicebus.windows.net go test -tags azure ./...
 ```
 
-It uses the Azure CLI credential, which needs Azure Service Bus Data Owner on the namespace. It creates the entities it needs when they are missing (all named `lazybus-e2e-*`, kept between runs), drains them, and touches nothing else. It also sets the SAS rules `lazybus-e2e-listen` and `lazybus-e2e-listen-send` on `lazybus-e2e-q`, one at a time, with random keys that are never stored. What it verifies, with numbers, is in [`docs/spike-s-1.md`](docs/spike-s-1.md) (S4 section).
+It uses the Azure CLI credential, which needs Azure Service Bus Data Owner on the namespace. It creates the entities it needs when they are missing (all named `lazybus-e2e-*`, kept between runs), drains them, and touches nothing else. It also sets the SAS rules `lazybus-e2e-listen` and `lazybus-e2e-listen-send` on `lazybus-e2e-q`, one at a time, with random keys that are never stored. What it verifies, with numbers, is in [`docs/spike-s-1.md`](docs/spike-s-1.md) (S4 section). It also deletes messages with `D` through the UI and checks the backup file, on a queue and, on Standard, on a subscription.
 
 The test reads the namespace's tier (`LAZYBUS_AZURE_SKU=Basic|Standard` overrides it). A Basic namespace has queues only, so there the test creates no topic, duplicate-detection queue or forwarding queues, and skips the subtests that need them (`needs Standard: topics`, `duplicate detection`, `dead-letter forwarding`). On Standard everything runs; that takes about 2 minutes.
 

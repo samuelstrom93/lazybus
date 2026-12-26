@@ -17,7 +17,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/samuelstrom93/lazybus/internal/bus"
 	"github.com/samuelstrom93/lazybus/internal/bus/azure"
@@ -134,42 +133,6 @@ func checkDLQ(t *testing.T, b *azure.Backend, ns bus.Namespace, ent bus.Entity, 
 		}
 	}
 }
-
-func drive(t *testing.T, m tea.Model, msg tea.Msg) tea.Model {
-	t.Helper()
-	m, cmd := m.Update(msg)
-	return runCmds(m, cmd)
-}
-
-// runCmds runs cmd and what follows inline; a batch runs depth first, in
-// order (the broker call before the spinner tick).
-func runCmds(m tea.Model, cmd tea.Cmd) tea.Model {
-	for cmd != nil {
-		msg := cmd()
-		if batch, ok := msg.(tea.BatchMsg); ok {
-			for _, c := range batch {
-				m = runCmds(m, c)
-			}
-			return m
-		}
-		m, cmd = m.Update(msg)
-	}
-	return m
-}
-
-func key(s string) tea.KeyPressMsg {
-	switch s {
-	case "enter":
-		return tea.KeyPressMsg{Code: tea.KeyEnter}
-	case "tab":
-		return tea.KeyPressMsg{Code: tea.KeyTab}
-	case "right":
-		return tea.KeyPressMsg{Code: tea.KeyRight}
-	}
-	return tea.KeyPressMsg{Code: []rune(s)[0], Text: s}
-}
-
-func screen(m tea.Model) string { return ansi.Strip(m.View().Content) }
 
 func checkUI(t *testing.T, b *azure.Backend, ents []bus.Entity, queue bus.Entity) {
 	t.Helper()

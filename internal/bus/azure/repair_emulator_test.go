@@ -65,23 +65,7 @@ func TestEmulatorRepair(t *testing.T) {
 
 	t.Run("ui r y", func(t *testing.T) {
 		before := peekAll(t, b, ns, orders, bus.DeadLetter)
-		ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
-		ents, err := b.ListEntities(ctx, ns)
-		cancel()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var m tea.Model = ui.New(b, ui.Options{Location: time.UTC, CallTimeout: opTimeout})
-		m = drive(t, m, tea.WindowSizeMsg{Width: 120, Height: 30})
-		m = runCmds(m, m.Init())
-		m = drive(t, m, key("2"))
-		for _, e := range ents {
-			if e.Path == orders.Path && e.Kind == orders.Kind {
-				break
-			}
-			m = drive(t, m, key("j"))
-		}
-		m = drive(t, m, key("enter"))
+		m := openDLQ(t, b, ns, orders, ui.Options{Location: time.UTC, CallTimeout: opTimeout})
 		m = drive(t, m, key("r"))
 		if s := screen(m); !strings.Contains(s, "Resubmit") || !strings.Contains(s, "queue orders") {
 			t.Fatalf("no confirm popup:\n%s", s)
