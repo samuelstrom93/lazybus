@@ -1299,14 +1299,14 @@ func (m Model) hasEligibleBatch() bool {
 	return true
 }
 
-// optionsDropOrder are the options bar keys left out first when the bar
-// is too narrow, so the context's primary navigation, resubmit, and ? / q
-// stay visible: bulk picking and secondary shortcuts first, inspect and
-// tab navigation last.
+// optionsDropOrder are the options bar keys left out when the bar is too
+// narrow, first to last. Keys not listed always stay.
 var optionsDropOrder = []key.Help{
 	keys.LoadAll.Help(), keys.Pick.Help(), keys.Jump.Help(), keys.Filter.Help(), keys.Search.Help(),
-	keys.AddPropMsg.Help(), keys.Export.Help(), keys.Delete.Help(), keys.EditBody.Help(),
-	keys.FocusMainOp.Help(), keys.SubQueue.Help(), tabsHint.Help(),
+	keys.AddPropMsg.Help(), tabsHint.Help(), keys.Zoom.Help(), keys.PrevMatch.Help(), keys.NextMatch.Help(),
+	keys.EditBody.Help(), keys.FocusMainOp.Help(), keys.SubQueue.Help(),
+	keys.AddProp.Help(), keys.RemoveProp.Help(), keys.EditProp.Help(), keys.EditField.Help(), keys.Discard.Help(),
+	keys.Export.Help(), keys.Delete.Help(),
 }
 
 // fitBindings drops bindings in optionsDropOrder until they fit in width
@@ -1382,9 +1382,11 @@ func (m Model) overlayHelp(screen string) string {
 		}
 		lines = append(lines, boxRow(r, stBorderFocus))
 	}
-	footer := []seg{
-		{"↑↓", stKey}, {" scroll  ", stDim},
-		{"esc", stKey}, {" close", stDim},
+	footer := []seg{{"↑↓", stKey}, {" scroll  ", stDim}, {"esc", stKey}}
+	if m.help.filter == "" {
+		footer = append(footer, seg{" close", stDim})
+	} else {
+		footer = append(footer, seg{" clear filter  ", stDim}, seg{"enter", stKey}, seg{" close", stDim})
 	}
 	lines = append(lines, hBorder(w, "└", "┘", footer, stBorderFocus))
 

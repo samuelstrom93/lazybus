@@ -340,8 +340,8 @@ func TestOptionsBar(t *testing.T) {
 	if got := bar(m); !strings.Contains(got, "[ ] details") || strings.Contains(got, "ö") {
 		t.Errorf("tab hint: %q", got)
 	}
-	if got := bar(resized(t, m, 80, 24)); strings.Contains(got, "space pick") || !strings.Contains(got, "[ ] details") {
-		t.Errorf("80 columns: pick before tabs: %q", got)
+	if got := bar(resized(t, m, 115, 30)); strings.Contains(got, "space pick") || !strings.Contains(got, "[ ] details") {
+		t.Errorf("115 columns: pick before tabs: %q", got)
 	}
 	m = keysIn(t, onOrders(t, fake.New()), "r")
 	if got := strings.TrimSpace(bar(m)); got != "" {

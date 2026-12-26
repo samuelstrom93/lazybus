@@ -17,6 +17,8 @@ All notable changes to lazybus are listed here. The format follows [Keep a Chang
 - `r`, `c`, `space`, `v` and `A` say that no message is selected instead of doing nothing, and the options bar no longer offers `r` then.
 - The Entities title shows the filter once while you type it.
 - A stopped delete says "remaining items stay picked" only when rows are picked.
+- The `?` menu says that `esc` clears the filter first and that `enter` closes the menu, and with `--read-only` it marks `r`, `c` and `D` as off.
+- The options bar shows `D delete` and `w export` at 80 columns; navigation and edit keys give way first and stay in the `?` menu.
 - `lazybus --help` now says that `--read-only` also disables DLQ Delete (`D`).
 
 ## [0.5.0] - 2026-12-05

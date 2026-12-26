@@ -192,6 +192,11 @@ func contextBindings(c ContextID) []key.Binding {
 	return nil
 }
 
+// changesBroker reports whether h belongs to a key --read-only disables.
+func changesBroker(h key.Help) bool {
+	return h == keys.Resubmit.Help() || h == keys.FinishCleanup.Help() || h == keys.Delete.Help()
+}
+
 // confirmBindings are the keys of the Resubmit and Finish Cleanup confirm
 // popups, listed in the help menu where r and c work.
 func confirmBindings() []key.Binding {

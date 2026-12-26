@@ -57,7 +57,7 @@ Check each dependency's current major version and docs (Context7 / pkg.go.dev) b
 
 - Left column: three numbered side panels. The focused one grows (lazygit "expandFocusedSidePanel").
 - Right: main pane with tabs **Body / Properties / System**, always previewing the selected message. Below it a small **Log** (command log).
-- Bottom: options bar with the keys valid in the current context, plus mode flags (`READ-ONLY`, pending-edit count).
+- Bottom: options bar with the keys valid in the current context, plus mode flags (`READ-ONLY`, pending-edit count). When it is too narrow, picking and navigation keys go first, then edit keys, then `w` and `D`: from 80 columns those two always show where they apply.
 - Must render cleanly at 120×30 and degrade down to 80×24: list rows and box borders truncate with `…` and never wrap; the Body tab **wraps** long lines (it is content, not a box).
 
 Panel contents:
@@ -90,7 +90,7 @@ Rule: same letter = analogous action in every context; lowercase = common action
 | | `Y` | copy MessageId |
 | | `+` | zoom: the main pane takes the full width (Log kept) and gets focus; `+` again or focusing a side panel unzooms |
 | | `ctrl-r` | recent entities popup (newest first, 20 kept); `enter` opens one that this run can reach (discovered or on the command line); a SAS or emulator entry from another run says which flag to pass |
-| | `?` | searchable keybindings menu |
+| | `?` | searchable keybindings menu; `esc` clears the filter, then closes, `enter` closes; in `--read-only` it marks `r`, `c` and `D` as off |
 | | `esc` | back / close popup |
 | | `q` | quit (from root context; twice with SendUncertain or CleanupPending rows open) |
 | Namespaces | `enter` | open → focus Entities |

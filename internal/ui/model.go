@@ -1134,6 +1134,9 @@ func (m Model) helpEntries() []helpLine {
 		f := strings.ToLower(m.help.filter)
 		for _, b := range bs {
 			h := b.Help()
+			if m.opts.ReadOnly && changesBroker(h) {
+				h.Desc += " (off: --read-only)"
+			}
 			if f != "" && !strings.Contains(strings.ToLower(h.Key+" "+h.Desc), f) {
 				continue
 			}
