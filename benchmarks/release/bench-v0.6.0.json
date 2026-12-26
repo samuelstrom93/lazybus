@@ -1,0 +1,530 @@
+{
+  "schemaVersion": 1,
+  "version": "v0.6.0",
+  "gitSha": "9109b6b5756d65efdacdd157720f44fedb9751e9",
+  "generatedAt": "2026-12-26T09:17:37Z",
+  "runtime": {
+    "goVersion": "go1.27.5",
+    "goos": "linux",
+    "goarch": "amd64",
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+  },
+  "benchCommand": "go test -run '^$' -bench . -benchmem -count 1 -benchtime 1s -cpu 4 ./internal/ui",
+  "samplesPerBenchmark": 15,
+  "results": [
+    {
+      "name": "LoadLargeList/allocs_per_op",
+      "unit": "count",
+      "samples": [
+        21198,
+        21197,
+        21197,
+        21197,
+        21198,
+        21198,
+        21198,
+        21198,
+        21197,
+        21198,
+        21199,
+        21198,
+        21198,
+        21198,
+        21198
+      ],
+      "median": 21198,
+      "p75": 21198,
+      "p95": 21199,
+      "min": 21197,
+      "max": 21199,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 100
+      }
+    },
+    {
+      "name": "LoadLargeList/bytes_per_op",
+      "unit": "bytes",
+      "samples": [
+        25577413,
+        25577390,
+        25577364,
+        25577301,
+        25577495,
+        25577411,
+        25577451,
+        25577444,
+        25577348,
+        25577416,
+        25577462,
+        25577457,
+        25577426,
+        25577471,
+        25577413
+      ],
+      "median": 25577416,
+      "p75": 25577457,
+      "p95": 25577495,
+      "min": 25577301,
+      "max": 25577495,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 16777216
+      }
+    },
+    {
+      "name": "LoadLargeList/heap_bytes",
+      "unit": "bytes",
+      "samples": [
+        3376472,
+        3375352,
+        3375608,
+        3376984,
+        3375896,
+        3375912,
+        3376472,
+        3376472,
+        3376728,
+        3375608,
+        3375352,
+        3376472,
+        3375352,
+        3375912,
+        3375352
+      ],
+      "median": 3375912,
+      "p75": 3376472,
+      "p95": 3376984,
+      "min": 3375352,
+      "max": 3376984,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 1048576
+      }
+    },
+    {
+      "name": "LoadLargeList/ns_per_op",
+      "unit": "ns",
+      "samples": [
+        9316673,
+        9362974,
+        9374297,
+        9239938,
+        9217220,
+        9218375,
+        9273605,
+        9483742,
+        9288275,
+        9870908,
+        9385889,
+        9295805,
+        9338902,
+        10993218,
+        9254569
+      ],
+      "median": 9316673,
+      "p75": 9385889,
+      "p95": 10993218,
+      "min": 9217220,
+      "max": 10993218,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.15,
+        "minAbsoluteRegression": 4000000
+      }
+    },
+    {
+      "name": "NavStepLargeList/allocs_per_op",
+      "unit": "count",
+      "samples": [
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170,
+        1170
+      ],
+      "median": 1170,
+      "p75": 1170,
+      "p95": 1170,
+      "min": 1170,
+      "max": 1170,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 100
+      }
+    },
+    {
+      "name": "NavStepLargeList/bytes_per_op",
+      "unit": "bytes",
+      "samples": [
+        237898,
+        237893,
+        237893,
+        237891,
+        237890,
+        237890,
+        237895,
+        237897,
+        237895,
+        237891,
+        237894,
+        237892,
+        237901,
+        237897,
+        237896
+      ],
+      "median": 237894,
+      "p75": 237897,
+      "p95": 237901,
+      "min": 237890,
+      "max": 237901,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 32768
+      }
+    },
+    {
+      "name": "NavStepLargeList/ns_per_op",
+      "unit": "ns",
+      "samples": [
+        274057,
+        274097,
+        276538,
+        278688,
+        275509,
+        272523,
+        271443,
+        273574,
+        270599,
+        273008,
+        278672,
+        271684,
+        303422,
+        301980,
+        274929
+      ],
+      "median": 274097,
+      "p75": 278672,
+      "p95": 303422,
+      "min": 270599,
+      "max": 303422,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.15,
+        "minAbsoluteRegression": 150000
+      }
+    },
+    {
+      "name": "RepairFlow/allocs_per_op",
+      "unit": "count",
+      "samples": [
+        1436,
+        1436,
+        1436,
+        1436,
+        1436,
+        1436,
+        1436,
+        1436,
+        1436,
+        1436,
+        1436,
+        1436,
+        1437,
+        1436,
+        1436
+      ],
+      "median": 1436,
+      "p75": 1436,
+      "p95": 1437,
+      "min": 1436,
+      "max": 1437,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 100
+      }
+    },
+    {
+      "name": "RepairFlow/bytes_per_op",
+      "unit": "bytes",
+      "samples": [
+        307746,
+        307759,
+        307773,
+        307780,
+        307760,
+        307764,
+        307767,
+        307761,
+        307754,
+        307753,
+        307763,
+        307766,
+        307828,
+        307754,
+        307782
+      ],
+      "median": 307763,
+      "p75": 307773,
+      "p95": 307828,
+      "min": 307746,
+      "max": 307828,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 32768
+      }
+    },
+    {
+      "name": "RepairFlow/ns_per_op",
+      "unit": "ns",
+      "samples": [
+        415081,
+        403045,
+        419825,
+        409644,
+        404759,
+        397403,
+        393827,
+        396053,
+        412375,
+        408274,
+        398544,
+        411238,
+        563946,
+        430018,
+        401987
+      ],
+      "median": 408274,
+      "p75": 415081,
+      "p95": 563946,
+      "min": 393827,
+      "max": 563946,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.15,
+        "minAbsoluteRegression": 30000
+      }
+    },
+    {
+      "name": "StartupFirstFrame/allocs_per_op",
+      "unit": "count",
+      "samples": [
+        4006,
+        4005,
+        4006,
+        4006,
+        4005,
+        4006,
+        4006,
+        4006,
+        4006,
+        4005,
+        4006,
+        4006,
+        4005,
+        4006,
+        4006
+      ],
+      "median": 4006,
+      "p75": 4006,
+      "p95": 4006,
+      "min": 4005,
+      "max": 4006,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 100
+      }
+    },
+    {
+      "name": "StartupFirstFrame/bytes_per_op",
+      "unit": "bytes",
+      "samples": [
+        367232,
+        367211,
+        367240,
+        367216,
+        367202,
+        367228,
+        367237,
+        367240,
+        367228,
+        367195,
+        367227,
+        367240,
+        367213,
+        367226,
+        367254
+      ],
+      "median": 367228,
+      "p75": 367240,
+      "p95": 367254,
+      "min": 367195,
+      "max": 367254,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 32768
+      }
+    },
+    {
+      "name": "StartupFirstFrame/ns_per_op",
+      "unit": "ns",
+      "samples": [
+        316532,
+        316557,
+        317956,
+        319645,
+        327562,
+        313889,
+        324745,
+        315983,
+        321934,
+        322413,
+        316192,
+        316940,
+        325431,
+        330182,
+        329466
+      ],
+      "median": 319645,
+      "p75": 325431,
+      "p95": 330182,
+      "min": 313889,
+      "max": 330182,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.15,
+        "minAbsoluteRegression": 20000
+      }
+    },
+    {
+      "name": "ViewLargeList/allocs_per_op",
+      "unit": "count",
+      "samples": [
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121,
+        1121
+      ],
+      "median": 1121,
+      "p75": 1121,
+      "p95": 1121,
+      "min": 1121,
+      "max": 1121,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 100
+      }
+    },
+    {
+      "name": "ViewLargeList/bytes_per_op",
+      "unit": "bytes",
+      "samples": [
+        228452,
+        228452,
+        228451,
+        228452,
+        228452,
+        228452,
+        228452,
+        228452,
+        228452,
+        228452,
+        228451,
+        228451,
+        228453,
+        228452,
+        228452
+      ],
+      "median": 228452,
+      "p75": 228452,
+      "p95": 228453,
+      "min": 228451,
+      "max": 228453,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.2,
+        "minAbsoluteRegression": 32768
+      }
+    },
+    {
+      "name": "ViewLargeList/ns_per_op",
+      "unit": "ns",
+      "samples": [
+        259226,
+        259447,
+        258213,
+        262310,
+        260201,
+        262591,
+        260436,
+        259178,
+        256267,
+        259484,
+        259442,
+        256846,
+        287020,
+        289853,
+        258140
+      ],
+      "median": 259447,
+      "p75": 262310,
+      "p95": 289853,
+      "min": 256267,
+      "max": 289853,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.15,
+        "minAbsoluteRegression": 150000
+      }
+    },
+    {
+      "name": "binary/size_bytes",
+      "unit": "bytes",
+      "samples": [
+        11612320
+      ],
+      "median": 11612320,
+      "p75": 11612320,
+      "p95": 11612320,
+      "min": 11612320,
+      "max": 11612320,
+      "comparable": true,
+      "threshold": {
+        "maxRegressionRatio": 1.1,
+        "minAbsoluteRegression": 262144
+      }
+    }
+  ],
+  "acceptedRegressions": []
+}
